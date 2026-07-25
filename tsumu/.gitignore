@@ -1,0 +1,7 @@
+# Tsumu local-only state
+.venv/
+.workbench-data/
+.verification-state/
+__pycache__/
+*.egg-info/
+build/

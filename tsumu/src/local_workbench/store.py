@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import json
+import hashlib
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS projects (
+  name TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS files (
+  project TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+  sha256 TEXT NOT NULL, category TEXT NOT NULL, is_text INTEGER NOT NULL,
+  symbols_json TEXT NOT NULL DEFAULT '[]', findings_json TEXT NOT NULL DEFAULT '[]',
+  snapshot INTEGER NOT NULL, PRIMARY KEY(project, path)
+);
+CREATE TABLE IF NOT EXISTS deleted_files (
+  project TEXT NOT NULL, path TEXT NOT NULL, snapshot INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_state (
+  project TEXT PRIMARY KEY, snapshot INTEGER NOT NULL DEFAULT 0, last_metrics_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS snapshot_stats (
+  project TEXT NOT NULL, snapshot INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+  database_bytes INTEGER NOT NULL, large_bytes INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, snapshot)
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, duration_ms INTEGER NOT NULL,
+  summary_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'read',
+  argv_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 0,
+  risk TEXT NOT NULL DEFAULT 'low',
+  snapshot_id INTEGER,
+  cache_key TEXT,
+  progress REAL NOT NULL DEFAULT 0,
+  deadline TEXT,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  max_retries INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  result_json TEXT,
+  error_json TEXT,
+  cancel_requested INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS tasks_state_priority
+  ON tasks(state, priority DESC, created_at ASC);
+CREATE TABLE IF NOT EXISTS task_dependencies (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  depends_on TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  PRIMARY KEY(task_id, depends_on),
+  CHECK(task_id <> depends_on)
+);
+CREATE INDEX IF NOT EXISTS task_dependencies_parent ON task_dependencies(depends_on);
+CREATE TABLE IF NOT EXISTS task_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  event TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, id);
+CREATE TABLE IF NOT EXISTS snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL REFERENCES projects(name),
+  base_snapshot_id INTEGER REFERENCES snapshots(id),
+  build_id TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK(state IN ('staging','published','failed','superseded')),
+  manifest_hash TEXT,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at TEXT,
+  total_files INTEGER,
+  total_bytes INTEGER,
+  database_bytes INTEGER,
+  large_bytes INTEGER,
+  metrics_json TEXT NOT NULL DEFAULT '{}',
+  categories_json TEXT NOT NULL DEFAULT '{}',
+  error_json TEXT
+);
+CREATE INDEX IF NOT EXISTS snapshots_project_state
+  ON snapshots(project, state, id DESC);
+CREATE TABLE IF NOT EXISTS content_blobs (
+  sha256 TEXT PRIMARY KEY,
+  content BLOB NOT NULL,
+  byte_count INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS snapshot_files (
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+  path_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  category TEXT NOT NULL,
+  is_text INTEGER NOT NULL CHECK(is_text IN (0,1)),
+  content_read INTEGER NOT NULL CHECK(content_read IN (0,1)),
+  blob_sha256 TEXT REFERENCES content_blobs(sha256),
+  symbols_json TEXT NOT NULL DEFAULT '[]',
+  findings_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY(snapshot_id, path),
+  UNIQUE(snapshot_id, path_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS snapshot_files_category
+  ON snapshot_files(snapshot_id, category);
+CREATE INDEX IF NOT EXISTS snapshot_files_hash
+  ON snapshot_files(snapshot_id, sha256);
+CREATE TABLE IF NOT EXISTS snapshot_changes (
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  change_kind TEXT NOT NULL CHECK(change_kind IN ('added','modified','deleted')),
+  PRIMARY KEY(snapshot_id, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS context_packs (
+  pack_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name),
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+  base_pack_id TEXT REFERENCES context_packs(pack_id),
+  question TEXT NOT NULL,
+  byte_budget INTEGER NOT NULL,
+  estimator_name TEXT NOT NULL,
+  estimator_version TEXT NOT NULL,
+  cache_key TEXT NOT NULL UNIQUE,
+  payload_json TEXT NOT NULL,
+  candidate_bytes INTEGER NOT NULL,
+  selected_bytes INTEGER NOT NULL,
+  transmitted_bytes INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> bool:
+        try:
+            return bool(super().__exit__(exc_type, exc_value, traceback))
+        finally:
+            self.close()
+
+
+def home() -> Path:
+    configured = os.environ.get("WORKBENCH_HOME")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Tsumu"
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "tsumu"
+
+
+def connect() -> sqlite3.Connection:
+    root = home()
+    if root.is_symlink():
+        raise ValueError("WORKBENCH_HOME must not be a symlink")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.chmod(0o700)
+    db_path = root / "workbench.sqlite3"
+    db = sqlite3.connect(db_path, factory=ClosingConnection, timeout=30)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(project_state)")}
+    if "current_snapshot_id" not in columns:
+        db.execute("ALTER TABLE project_state ADD COLUMN current_snapshot_id INTEGER")
+    task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+    task_additions = {
+        "kind": "TEXT NOT NULL DEFAULT 'read'",
+        "risk": "TEXT NOT NULL DEFAULT 'low'",
+        "snapshot_id": "INTEGER",
+        "cache_key": "TEXT",
+        "progress": "REAL NOT NULL DEFAULT 0",
+        "deadline": "TEXT",
+        "retry_count": "INTEGER NOT NULL DEFAULT 0",
+        "max_retries": "INTEGER NOT NULL DEFAULT 0",
+        "updated_at": "TEXT",
+    }
+    for column, declaration in task_additions.items():
+        if column not in task_columns:
+            db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS tasks_cache_key ON tasks(cache_key, created_at DESC)"
+    )
+    db.execute("PRAGMA foreign_keys=ON")
+    db_path.chmod(0o600)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_path}{suffix}")
+        if sidecar.exists():
+            sidecar.chmod(0o600)
+    return db
+
+
+def add_project(name: str, root: Path) -> dict[str, Any]:
+    resolved = root.expanduser().resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"not a directory: {resolved}")
+    state_root = home()
+    if state_root == resolved or state_root.is_relative_to(resolved):
+        raise ValueError("WORKBENCH_HOME must be outside the registered project")
+    with connect() as db:
+        db.execute("INSERT INTO projects(name, root) VALUES(?, ?)", (name, str(resolved)))
+        db.execute("INSERT INTO project_state(project) VALUES(?)", (name,))
+    return {"name": name, "root": str(resolved), "mode": "read-only"}
+
+
+def current_snapshot_id(project_name: str) -> int:
+    with connect() as db:
+        row = db.execute(
+            "SELECT current_snapshot_id FROM project_state WHERE project=?",
+            (project_name,),
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"unknown project: {project_name}")
+    if row["current_snapshot_id"] is None:
+        migrated = _migrate_legacy_snapshot(project_name)
+        if migrated is None:
+            raise ValueError(f"project has no published snapshot: {project_name}")
+        return migrated
+    return int(row["current_snapshot_id"])
+
+
+def _migrate_legacy_snapshot(project_name: str) -> int | None:
+    """Create one immutable metadata snapshot for pre-v2 test/user state."""
+    with connect() as db:
+        legacy = db.execute(
+            "SELECT * FROM files WHERE project=? ORDER BY path", (project_name,)
+        ).fetchall()
+        if not legacy:
+            return None
+        current = db.execute(
+            "SELECT current_snapshot_id FROM project_state WHERE project=?", (project_name,)
+        ).fetchone()
+        if current and current["current_snapshot_id"] is not None:
+            return int(current["current_snapshot_id"])
+        build_id = f"legacy-{project_name}-{hashlib.sha256(str(len(legacy)).encode()).hexdigest()[:12]}"
+        cursor = db.execute(
+            """INSERT OR IGNORE INTO snapshots(
+               project,build_id,state,completed_at,total_files,total_bytes)
+               VALUES(?,?,'published',CURRENT_TIMESTAMP,?,?)""",
+            (project_name, build_id, len(legacy), sum(row["size"] for row in legacy)),
+        )
+        snapshot_id = int(cursor.lastrowid) if cursor.lastrowid else int(
+            db.execute("SELECT id FROM snapshots WHERE build_id=?", (build_id,)).fetchone()["id"]
+        )
+        db.executemany(
+            """INSERT OR IGNORE INTO snapshot_files(
+               snapshot_id,path_id,path,size,mtime_ns,sha256,category,is_text,content_read,
+               blob_sha256,symbols_json,findings_json) VALUES(?,?,?,?,?,?,?,?,0,NULL,?,?)""",
+            [
+                (
+                    snapshot_id,
+                    hashlib.sha256(f"{project_name}\0{row['path']}".encode()).hexdigest()[:20],
+                    row["path"], row["size"], row["mtime_ns"], row["sha256"], row["category"],
+                    row["is_text"], row["symbols_json"], row["findings_json"],
+                )
+                for row in legacy
+            ],
+        )
+        db.execute(
+            "UPDATE project_state SET current_snapshot_id=? WHERE project=? AND current_snapshot_id IS NULL",
+            (snapshot_id, project_name),
+        )
+        return snapshot_id
+
+
+def snapshot_row(project_name: str, snapshot_id: int | None = None) -> sqlite3.Row:
+    selected = current_snapshot_id(project_name) if snapshot_id is None else int(snapshot_id)
+    with connect() as db:
+        row = db.execute(
+            "SELECT * FROM snapshots WHERE id=? AND project=? AND state='published'",
+            (selected, project_name),
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"unknown published snapshot {selected} for project {project_name}")
+    return row
+
+
+def project(name: str | None) -> sqlite3.Row:
+    with connect() as db:
+        if name:
+            row = db.execute("SELECT * FROM projects WHERE name=?", (name,)).fetchone()
+        else:
+            rows = db.execute("SELECT * FROM projects ORDER BY name").fetchall()
+            if len(rows) != 1:
+                raise ValueError("specify --project (zero or multiple projects registered)")
+            row = rows[0]
+    if row is None:
+        raise ValueError(f"unknown project: {name}")
+    return row
+
+
+def record_run(project_name: str, kind: str, duration_ms: int, summary: dict[str, Any]) -> None:
+    with connect() as db:
+        db.execute(
+            "INSERT INTO runs(project, kind, duration_ms, summary_json) VALUES(?,?,?,?)",
+            (project_name, kind, duration_ms, json.dumps(summary, ensure_ascii=False)),
+        )
