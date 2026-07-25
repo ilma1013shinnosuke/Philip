@@ -21,6 +21,7 @@ _READ_ONLY_COMMANDS = {
     ("project", "status"),
     ("context", "build"),
     ("context", "changed"),
+    ("session", "status"),
     ("search",),
     ("inspect",),
     ("security", "scan"),

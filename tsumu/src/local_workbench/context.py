@@ -15,6 +15,7 @@ BUILDER_VERSION = "context-builder-v1"
 RANKER_VERSION = "local-ranker-v2"
 POLICY_VERSION = "safe-read-v1"
 PLUGIN_VERSION = "core-v1"
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 class TokenEstimator(Protocol):
@@ -42,6 +43,33 @@ def register_token_estimator(estimator: TokenEstimator) -> None:
     _ESTIMATORS[estimator.name] = estimator
 
 
+def session_status(project: str, session_id: str) -> dict[str, Any]:
+    if not SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("session id must be 1-128 safe identifier characters")
+    with connect() as db:
+        session = db.execute(
+            "SELECT * FROM context_sessions WHERE session_id=? AND project=?",
+            (session_id, project),
+        ).fetchone()
+        if session is None:
+            raise ValueError(f"unknown context session: {session_id}")
+        evidence = db.execute(
+            """SELECT COUNT(*) AS evidence_count,
+                      COALESCE(SUM(reuse_count),0) AS reuse_count
+               FROM session_evidence WHERE session_id=? AND project=?""",
+            (session_id, project),
+        ).fetchone()
+    return {
+        "session_id": session_id,
+        "project": project,
+        "last_pack_id": session["last_pack_id"],
+        "evidence_count": int(evidence["evidence_count"]),
+        "reuse_count": int(evidence["reuse_count"]),
+        "updated_at": session["updated_at"],
+        "read_only": True,
+    }
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -60,6 +88,8 @@ def _cache_key(
     budget: int,
     estimator: TokenEstimator,
     base_pack_id: str | None,
+    session_id: str | None,
+    session_digest: str | None,
 ) -> str:
     material = {
         "schema": PACK_SCHEMA_VERSION,
@@ -75,8 +105,48 @@ def _cache_key(
         "plugin": PLUGIN_VERSION,
         "tool": __version__,
         "base_pack_id": base_pack_id,
+        "session_id": session_id,
+        "session_digest": session_digest,
     }
     return hashlib.sha256(_canonical(material)).hexdigest()
+
+
+def _adaptive_budget(question: str, ceiling: int) -> tuple[int, str]:
+    terms = re.findall(r"[A-Za-z0-9_.-]+|[\u3040-\u30ff\u3400-\u9fff]+", question)
+    cross_cutting = bool(re.search(
+        r"(?i)\b(architecture|design|impact|security|migration|refactor|all|across)\b|"
+        r"(設計|影響|全体|横断|移行|安全|リファクタ)",
+        question,
+    ))
+    if len(terms) <= 3 and not cross_cutting:
+        selected, reason = 2_400, "focused_query"
+    elif len(terms) <= 7 and not cross_cutting:
+        selected, reason = 5_000, "multi_term_query"
+    else:
+        selected, reason = 8_000, "cross_cutting_query"
+    return max(700, min(int(ceiling), selected)), reason
+
+
+def _session_state(
+    session_id: str | None, project: str
+) -> tuple[str | None, dict[str, str], str | None]:
+    if session_id is None:
+        return None, {}, None
+    if not SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("session id must be 1-128 safe identifier characters")
+    with connect() as db:
+        session = db.execute(
+            "SELECT last_pack_id FROM context_sessions WHERE session_id=? AND project=?",
+            (session_id, project),
+        ).fetchone()
+        evidence = db.execute(
+            "SELECT evidence_key,content_hash FROM session_evidence "
+            "WHERE session_id=? AND project=? ORDER BY evidence_key",
+            (session_id, project),
+        ).fetchall()
+    ledger = {row["evidence_key"]: row["content_hash"] for row in evidence}
+    digest = hashlib.sha256(_canonical(ledger)).hexdigest() if ledger else "empty"
+    return (session["last_pack_id"] if session else None), ledger, digest
 
 
 def _validate_base_pack(
@@ -192,7 +262,13 @@ def build_context_pack(
     limit: int = 10,
     estimator_name: str = "bytes_div4",
     base_pack_id: str | None = None,
+    session_id: str | None = None,
+    adaptive_budget: bool = False,
 ) -> dict[str, Any]:
+    requested_max_bytes = int(max_bytes)
+    budget_reason = "explicit_budget"
+    if adaptive_budget:
+        max_bytes, budget_reason = _adaptive_budget(question, requested_max_bytes)
     if max_bytes < 700:
         raise ValueError("context pack byte budget must be at least 700")
     if not question.strip():
@@ -206,10 +282,15 @@ def build_context_pack(
         current_snapshot_id(project) if snapshot_id is None else int(snapshot_id)
     )
     snapshot = snapshot_row(project, selected_snapshot)
+    session_last_pack, session_ledger, session_digest = _session_state(session_id, project)
+    auto_base = False
+    if base_pack_id is None and session_last_pack is not None:
+        base_pack_id = session_last_pack
+        auto_base = True
     base_pack = _validate_base_pack(base_pack_id, project, selected_snapshot)
     cache_key = _cache_key(
         project, selected_snapshot, snapshot["manifest_hash"] or "",
-        question, max_bytes, estimator, base_pack_id,
+        question, max_bytes, estimator, base_pack_id, session_id, session_digest,
     )
     with connect() as db:
         cached = db.execute(
@@ -224,6 +305,19 @@ def build_context_pack(
     evidence, next_candidates, candidate_bytes = _candidate_evidence(
         project, selected_snapshot, question, limit
     )
+    if auto_base and base_pack is not None:
+        previous_window = max(1, len(base_pack.get("evidence", [])))
+        evidence = evidence[:previous_window]
+    already_sent_count = 0
+    if session_id is not None:
+        unsent = []
+        for item in evidence:
+            key = f"{item['path_id']}:{item['line_start']}:{item['line_end']}"
+            if session_ledger.get(key) == item["content_hash"]:
+                already_sent_count += 1
+            else:
+                unsent.append(item)
+        evidence = unsent
     removed_evidence: list[dict[str, Any]] = []
     if base_pack is not None:
         base_paths = base_pack.get("paths", {})
@@ -251,6 +345,7 @@ def build_context_pack(
             }
             for key in sorted(base_items)
             if key not in current_items
+            and session_ledger.get(f"{key[0]}:{key[1]}:{key[2]}") != base_items[key]
         ][:20]
     paths = {
         f"p{index + 1}": {
@@ -292,8 +387,15 @@ def build_context_pack(
         "paths": paths,
         "evidence": evidence,
         "uncertainty": [] if evidence else [{
-            "statement": "No matching indexed evidence was found.",
-            "reason": "query_may_require_different_terms_or_additional_snapshot_content",
+            "statement": (
+                "Matching evidence was already transmitted in this session."
+                if already_sent_count else "No matching indexed evidence was found."
+            ),
+            "reason": (
+                "session_ledger_reuse"
+                if already_sent_count
+                else "query_may_require_different_terms_or_additional_snapshot_content"
+            ),
         }],
         "next_candidates": next_candidates,
         "delta": {
@@ -304,6 +406,9 @@ def build_context_pack(
         "budget": {
             "max_bytes": max_bytes, "candidate_bytes": candidate_bytes,
             "selected_bytes": selected_bytes, "transmitted_bytes": 0,
+            "requested_max_bytes": requested_max_bytes,
+            "mode": "adaptive" if adaptive_budget else "fixed",
+            "reason": budget_reason,
         },
         "tokens": {
             "estimator": estimator.name, "version": estimator.version,
@@ -317,6 +422,12 @@ def build_context_pack(
         },
         "truncated": False,
         "cache": {"hit": False, "key": cache_key},
+        "session": {
+            "id": session_id,
+            "auto_base": auto_base,
+            "already_sent_count": already_sent_count,
+            "recorded_count": len(evidence),
+        } if session_id is not None else None,
     }
     encoded = _finalize(payload, estimator)
     while len(encoded) > max_bytes:
@@ -337,6 +448,8 @@ def build_context_pack(
         else:
             raise ValueError("context pack budget is too small for the required envelope")
         encoded = _finalize(payload, estimator)
+    if payload.get("session") is not None:
+        payload["session"]["recorded_count"] = len(payload["evidence"])
     transmitted = len(encoded)
     payload["budget"]["transmitted_bytes"] = transmitted
     payload["tokens"]["transmitted"] = estimator.estimate(encoded)
@@ -358,4 +471,37 @@ def build_context_pack(
                 payload["budget"]["transmitted_bytes"],
             ),
         )
+        if session_id is not None:
+            if payload["evidence"]:
+                db.execute(
+                    """INSERT INTO context_sessions(session_id,project,last_pack_id)
+                       VALUES(?,?,?)
+                       ON CONFLICT(session_id,project) DO UPDATE SET
+                         last_pack_id=excluded.last_pack_id,updated_at=CURRENT_TIMESTAMP""",
+                    (session_id, project, payload["pack_id"]),
+                )
+            else:
+                db.execute(
+                    """INSERT INTO context_sessions(session_id,project,last_pack_id)
+                       VALUES(?,?,?)
+                       ON CONFLICT(session_id,project) DO UPDATE SET
+                         updated_at=CURRENT_TIMESTAMP""",
+                    (session_id, project, payload["pack_id"]),
+                )
+            for item in payload["evidence"]:
+                path_id = payload["paths"][item["path_ref"]]["path_id"]
+                evidence_key = f"{path_id}:{item['line_start']}:{item['line_end']}"
+                db.execute(
+                    """INSERT INTO session_evidence(
+                         session_id,project,evidence_key,content_hash,first_pack_id,last_pack_id)
+                       VALUES(?,?,?,?,?,?)
+                       ON CONFLICT(session_id,project,evidence_key) DO UPDATE SET
+                         content_hash=excluded.content_hash,last_pack_id=excluded.last_pack_id,
+                         reuse_count=session_evidence.reuse_count+1,
+                         updated_at=CURRENT_TIMESTAMP""",
+                    (
+                        session_id, project, evidence_key, item["content_hash"],
+                        payload["pack_id"], payload["pack_id"],
+                    ),
+                )
     return payload

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .context import build_context_pack
+from .context import build_context_pack, session_status
 from .backtest import run_sma_crossover
 from .indexer import index
 from .logs import summarize_log
@@ -54,6 +54,14 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--max-bytes", type=int, default=12000)
             p.add_argument("--snapshot", type=int)
             p.add_argument("--base-pack-id")
+            p.add_argument("--session-id")
+            p.add_argument("--adaptive-budget", action="store_true")
+
+    session_p = subs.add_parser("session")
+    session_sub = session_p.add_subparsers(dest="action", required=True)
+    session_status_p = session_sub.add_parser("status")
+    session_status_p.add_argument("session_id")
+    session_status_p.add_argument("--project")
 
     search_p = subs.add_parser("search")
     search_p.add_argument("query")
@@ -241,6 +249,8 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
     if args.area == "project":
         result = index(name, root)
         return envelope(command, {"root": str(root), "mode": "read-only", **result}, name)
+    if args.area == "session":
+        return envelope(command, session_status(name, args.session_id), name)
     if args.area == "context":
         if args.action == "build":
             selected = args.snapshot
@@ -251,6 +261,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
                 build_context_pack(
                     name, args.query, snapshot_id=selected, max_bytes=args.max_bytes,
                     limit=args.limit, base_pack_id=args.base_pack_id,
+                    session_id=args.session_id, adaptive_budget=args.adaptive_budget,
                 ),
                 name,
             )

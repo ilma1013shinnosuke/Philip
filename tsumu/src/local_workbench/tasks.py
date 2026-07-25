@@ -32,6 +32,7 @@ _ALLOWED: tuple[tuple[str, ...], ...] = (
     ("analysis", "graph"), ("analysis", "affected"), ("analysis", "consistency"),
     ("logs", "summarize"),
     ("metrics", "report"), ("memory", "list"), ("memory", "search"),
+    ("session", "status"),
     ("memory", "get"), ("recipe", "list"), ("recipe", "get"), ("recipe", "plan"),
 )
 _SNAPSHOT_COMMANDS = (

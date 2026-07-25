@@ -5,6 +5,9 @@
 返します。HomeCore や株式解析のリポジトリとは独立して動き、登録先には既定で
 書き込みません。
 
+v0.3では、Codexタスクごとの送信済み根拠をローカル台帳で記憶し、同じ内容を
+再送しません。利用中のv0.2 DBは起動時に後方互換で拡張されます。
+
 ## セットアップ
 
 ```bash
@@ -42,10 +45,25 @@ tsumu stocks dataset status --project stocks --json
 tsumu stocks backtest sma_crossover --project stocks --dataset data/prices.csv --json
 ```
 
+継続タスクでは安定した任意のsession IDを付けます。2回目以降は直前Packを自動で
+差分baseにし、同じcontent hash・行範囲の根拠は本文を再送しません。
+
+```bash
+tsumu context build --project homecore --query "adapter timeout" \
+  --session-id codex-task-123 --adaptive-budget --json
+tsumu session status codex-task-123 --project homecore --json
+```
+
+`--adaptive-budget`は指定した`--max-bytes`を上限として、質問をfocused（2.4KB）、
+multi-term（5KB）、cross-cutting（8KB）に分類します。明示的な
+`--base-pack-id`はsessionの自動baseより優先されます。session IDと台帳はつむの
+ローカルDBだけに保存され、対象repositoryには書き込みません。
+
 同じmanifestのrepositoryを繰り返し調べた場合、公開済みsnapshot IDを再利用します。
 同じ質問、byte budget、version、base pack条件のContext Packはcache hitとなり、
 新しいpublished snapshotやPackを増やしません。`metrics report`の
 `snapshot_reuse`で回避回数と処理時間を確認できます。
+`session_context`ではsession数、送信済み根拠数、抑制した根拠数を確認できます。
 
 検索順位は、完全一致、複数語一致、正式設計文書、Adapter実装、対応テストの順を
 重視します。importだけの行にはpenaltyを適用し、Context Packは文書・実装・テストへ
@@ -119,3 +137,5 @@ tsumu recipe save adapter-check --project homecore \
 ```
 
 設計と安全モデルは [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+利用中のv0.2から安全に切り替える手順は
+[docs/UPGRADE_V03.md](docs/UPGRADE_V03.md)を参照してください。

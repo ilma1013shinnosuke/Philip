@@ -165,6 +165,24 @@ cache_hit_rate = reused_files / scanned_files
 
 厳密な tokenizer 依存を避け、比較可能な同一基準として記録する。
 
+### 4.1 Session Context Ledger
+
+Codexの継続タスクは任意の`session_id`を持てる。つむは
+`path_id + line range + content hash`を送信済み根拠としてSQLiteへ保存し、同じ
+根拠本文を再送しない。sessionの直前Packを自動的に`base_pack_id`として使用し、
+明示baseがある場合はそちらを優先する。台帳digest、snapshot、query、解決済みbudgetを
+cache keyへ含め、異なるsession状態の結果を混同しない。
+
+session台帳はつむ領域だけにあり、repositoryやAI外部サービスへ書き込まない。
+秘密分類されたファイルは従来どおり台帳・Packのどちらにも本文を保存しない。
+
+### 4.2 Adaptive Budget
+
+任意の`--adaptive-budget`では、質問語数と横断語からfocused 2.4KB、multi-term 5KB、
+cross-cutting 8KBを選ぶ。ユーザー指定`--max-bytes`は常にhard ceilingである。
+結果にはmode、選定理由、要求上限、実際の上限を含め、再現性のため解決済みbudgetを
+cache keyへ含める。
+
 ## 5. 分類
 
 - secret: `.env*`, key/certificate/credential 名。内容を索引しない。

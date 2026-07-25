@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from local_workbench.context import build_context_pack
+from local_workbench.context import build_context_pack, session_status
 from local_workbench.indexer import index
 from local_workbench.store import add_project
 
@@ -92,6 +92,73 @@ class ContextPackTests(unittest.TestCase):
         self.assertEqual(len(delta["evidence"]), 1)
         changed_path = delta["paths"][delta["evidence"][0]["path_ref"]]["path"]
         self.assertEqual(changed_path, "other.py")
+
+    def test_session_ledger_suppresses_evidence_already_transmitted(self):
+        first = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot,
+            session_id="task-123", max_bytes=5000,
+        )
+        second = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot,
+            session_id="task-123", max_bytes=5000,
+        )
+        third = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot,
+            session_id="task-123", max_bytes=5000,
+        )
+        self.assertTrue(first["evidence"])
+        self.assertEqual(second["evidence"], [])
+        self.assertGreater(second["session"]["already_sent_count"], 0)
+        self.assertTrue(second["session"]["auto_base"])
+        self.assertLess(
+            second["budget"]["transmitted_bytes"],
+            first["budget"]["transmitted_bytes"],
+        )
+        self.assertTrue(third["cache"]["hit"])
+        status = session_status("demo", "task-123")
+        self.assertEqual(status["last_pack_id"], first["pack_id"])
+        self.assertGreater(status["evidence_count"], 0)
+
+    def test_adaptive_budget_uses_query_complexity_and_hard_ceiling(self):
+        focused = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot,
+            max_bytes=6000, adaptive_budget=True,
+        )
+        broad = build_context_pack(
+            "demo", "architecture security migration impact across modules",
+            snapshot_id=self.snapshot, max_bytes=6000, adaptive_budget=True,
+        )
+        self.assertEqual(focused["budget"]["max_bytes"], 2400)
+        self.assertEqual(focused["budget"]["reason"], "focused_query")
+        self.assertEqual(broad["budget"]["max_bytes"], 6000)
+        self.assertEqual(broad["budget"]["reason"], "cross_cutting_query")
+        self.assertLessEqual(
+            focused["budget"]["transmitted_bytes"], focused["budget"]["max_bytes"]
+        )
+
+    def test_session_auto_delta_sends_changed_evidence(self):
+        first = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot,
+            session_id="changing-task", max_bytes=5000,
+        )
+        (self.repo / "sensor.py").write_text(
+            "def read_sensor():\n"
+            "    # timeout and retry handling changed\n"
+            "    return {'quality': 'checked'}\n",
+            encoding="utf-8",
+        )
+        changed_snapshot = index("demo", self.repo)["snapshot"]
+        delta = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=changed_snapshot,
+            session_id="changing-task", max_bytes=5000,
+        )
+        self.assertEqual(delta["base_pack_id"], first["pack_id"])
+        self.assertTrue(delta["session"]["auto_base"])
+        self.assertEqual(len(delta["evidence"]), 1)
+        self.assertNotEqual(
+            delta["evidence"][0]["content_hash"],
+            first["evidence"][0]["content_hash"],
+        )
 
 
 if __name__ == "__main__":

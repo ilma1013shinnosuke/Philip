@@ -25,6 +25,12 @@ class MetricsTests(unittest.TestCase):
                 add_project("demo", repo)
                 first = index("demo", repo)["snapshot"]
                 build_context_pack("demo", "sensor timeout", snapshot_id=first)
+                build_context_pack(
+                    "demo", "sensor timeout", snapshot_id=first, session_id="metrics-task"
+                )
+                build_context_pack(
+                    "demo", "sensor timeout", snapshot_id=first, session_id="metrics-task"
+                )
                 index("demo", repo)
                 report = metrics_report("demo")
         self.assertGreater(report["candidate_bytes"], 0)
@@ -33,6 +39,8 @@ class MetricsTests(unittest.TestCase):
         self.assertGreaterEqual(
             report["candidate_bytes"], report["selected_context_bytes"]
         )
+        self.assertEqual(report["session_context"]["sessions"], 1)
+        self.assertGreater(report["session_context"]["suppressed_evidence"], 0)
 
 
 if __name__ == "__main__":

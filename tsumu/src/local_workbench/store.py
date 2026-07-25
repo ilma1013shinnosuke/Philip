@@ -144,6 +144,30 @@ CREATE TABLE IF NOT EXISTS context_packs (
   transmitted_bytes INTEGER NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS context_sessions (
+  session_id TEXT NOT NULL,
+  project TEXT NOT NULL REFERENCES projects(name),
+  last_pack_id TEXT REFERENCES context_packs(pack_id),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(session_id, project)
+);
+CREATE TABLE IF NOT EXISTS session_evidence (
+  session_id TEXT NOT NULL,
+  project TEXT NOT NULL,
+  evidence_key TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  first_pack_id TEXT NOT NULL REFERENCES context_packs(pack_id),
+  last_pack_id TEXT NOT NULL REFERENCES context_packs(pack_id),
+  reuse_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(session_id, project, evidence_key),
+  FOREIGN KEY(session_id, project) REFERENCES context_sessions(session_id, project)
+    ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS session_evidence_pack
+  ON session_evidence(project, session_id, last_pack_id);
 """
 
 

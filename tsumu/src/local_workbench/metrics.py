@@ -30,6 +30,14 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
             "ORDER BY id DESC LIMIT ?",
             (project, bounded),
         ).fetchall()
+        session_count = db.execute(
+            "SELECT COUNT(*) AS n FROM context_sessions WHERE project=?", (project,)
+        ).fetchone()["n"]
+        session_evidence = db.execute(
+            """SELECT COUNT(*) AS evidence_count,COALESCE(SUM(reuse_count),0) AS reuse_count
+               FROM session_evidence WHERE project=?""",
+            (project,),
+        ).fetchone()
     snapshot_metrics = [json.loads(row["metrics_json"] or "{}") for row in snapshots]
     files_scanned = sum(item.get("files_scanned", 0) for item in snapshot_metrics)
     cache_hits = sum(item.get("cache_hits", 0) for item in snapshot_metrics)
@@ -51,6 +59,11 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
     reused_runs = [item for item in run_summaries if item.get("snapshot_reused")]
     files_scanned += sum(int(item.get("files_scanned", 0)) for item in reused_runs)
     cache_hits += sum(int(item.get("cache_hits", 0)) for item in reused_runs)
+    pack_payloads = [json.loads(row["payload_json"] or "{}") for row in packs]
+    session_suppressed = sum(
+        int((payload.get("session") or {}).get("already_sent_count", 0))
+        for payload in pack_payloads
+    )
     return {
         "project": project,
         "snapshots_measured": len(snapshots),
@@ -70,6 +83,12 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
             "avoided_publications": avoided,
             "index_runs_measured": len(index_runs),
             "duration_ms": sum(int(row["duration_ms"]) for row in index_runs),
+        },
+        "session_context": {
+            "sessions": int(session_count),
+            "unique_evidence": int(session_evidence["evidence_count"]),
+            "ledger_reuse_count": int(session_evidence["reuse_count"]),
+            "suppressed_evidence": session_suppressed,
         },
         "task_states": task_states,
         "task_retries": retries,
