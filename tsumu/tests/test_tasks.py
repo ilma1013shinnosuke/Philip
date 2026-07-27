@@ -38,11 +38,19 @@ class TaskCoordinatorTests(unittest.TestCase):
             self.assertEqual(tasks.list("succeeded")[0]["id"], submitted["id"])
 
     def test_rejects_mutating_and_executing_commands(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        add_project("demo", repo)
         with TaskCoordinator() as tasks:
             with self.assertRaisesRegex(ValueError, "allowlist"):
                 tasks.submit(["project", "add", "/tmp/x"], "demo")
-            with self.assertRaisesRegex(ValueError, "allowlist"):
-                tasks.submit(["test"], "demo")
+            planned = tasks.submit(["test"], "demo")
+            result = tasks.wait(planned["id"], timeout=5)
+            self.assertFalse(result["result"]["data"]["executed"])
+            with self.assertRaisesRegex(ValueError, "forbidden"):
+                tasks.submit(
+                    ["test", "--approve-isolated-execution"], "demo"
+                )
 
     def test_running_tasks_become_interrupted(self):
         with connect() as db:

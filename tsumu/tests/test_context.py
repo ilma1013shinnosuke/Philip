@@ -160,6 +160,44 @@ class ContextPackTests(unittest.TestCase):
             first["evidence"][0]["content_hash"],
         )
 
+    def test_quality_fields_and_cached_pack_freshness(self):
+        first = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot, max_bytes=5000
+        )
+        self.assertIn(first["evidence_coverage"], {
+            "sufficient", "partial", "insufficient", "unknown",
+        })
+        self.assertIn(first["contradiction_detected"], {True, False, "unknown"})
+        self.assertFalse(first["stale_snapshot"])
+        self.assertIn("omitted_relevant_candidates", first)
+        self.assertIn("recommended_next_query", first)
+        (self.repo / "sensor.py").write_text(
+            "def read_sensor():\n    return {'quality': 'changed'}\n",
+            encoding="utf-8",
+        )
+        cached = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot, max_bytes=5000
+        )
+        self.assertTrue(cached["cache"]["hit"])
+        self.assertTrue(cached["stale_snapshot"])
+        self.assertIn("related_files_changed", cached["escalation_reasons"])
+        self.assertEqual(first["pack_id"], cached["pack_id"])
+
+    def test_budget_extension_is_reasoned_not_automatic(self):
+        routine = build_context_pack(
+            "demo", "sensor timeout", snapshot_id=self.snapshot, max_bytes=5000
+        )
+        security = build_context_pack(
+            "demo", "security credential review",
+            snapshot_id=self.snapshot, max_bytes=5000,
+        )
+        self.assertEqual(
+            routine["budget_extension"]["recommended"],
+            routine["evidence_coverage"] != "sufficient",
+        )
+        self.assertTrue(security["budget_extension"]["recommended"])
+        self.assertIn("security", security["budget_extension"]["reasons"])
+
 
 if __name__ == "__main__":
     unittest.main()

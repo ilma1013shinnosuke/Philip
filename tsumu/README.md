@@ -1,12 +1,20 @@
-# つむ（Tsumu）
+# Philip（フィリップ）
 
-必要な情報だけを集めて文脈を紡ぐ、ローカル開発の小さな相棒です。Codex に
+必要な根拠だけを整える、Macの中のローカル開発執事です。旧称は
+つむ（Tsumu）です。Codex に
 リポジトリ全体を渡さず、Mac 側で索引・差分・検査を行い、短い JSON だけを
 返します。HomeCore や株式解析のリポジトリとは独立して動き、登録先には既定で
 書き込みません。
 
-v0.3では、Codexタスクごとの送信済み根拠をローカル台帳で記憶し、同じ内容を
-再送しません。利用中のv0.2 DBは起動時に後方互換で拡張されます。
+v1.0では、v0.4の索引・Context Pack・session台帳を維持したまま、Fact Graph、
+Task Contract、Proof Bundle、Evidence Handle、Task Capsule、意味差分、
+Local Answer Gateを追加しました。根拠充足度、
+矛盾、snapshot鮮度、budget拡張理由を短い固定schemaで返します。決定的なroute推奨と、
+危険操作を実行しない安全計画も追加しました。既存DBとv0.3のfieldは維持されます。
+
+v1.1では、同じProof Bundleの根拠をAIやエディタへ繰り返し送らないため、
+保守的なDelta Bundle、Fact単位のbounded expansion、短いhandoffを追加しました。
+AIやエディタをPhilipから起動せず、共通JSONをどの受取先でも利用できます。
 
 ## セットアップ
 
@@ -21,6 +29,46 @@ tsumu project add /absolute/path/to/repository --name homecore --json
 `WORKBENCH_HOME` を省略した場合、状態は
 `~/Library/Application Support/Tsumu` に保存します。`workbench` も互換用の
 別名として利用できます。
+新しい`philip`コマンドも利用でき、`tsumu`と`workbench`は互換入口として残ります。
+データ領域も既存利用者を壊さないため、当面は旧Tsumuの場所を継続利用します。
+
+名称にはPhil Schillerへの敬意を込めていますが、本プロジェクトは本人および
+Apple Inc.とは関係なく、承認・提携を受けたものではありません。
+
+### v1.0.1 品質修正
+
+v1.0.1では、`設計する`、判断基準・評価基準・方針・層境界を含むタスクを
+決定的に高リスク分類します。設計、security、Git履歴、DB変更、削除、外部API、
+実機、本番などは、構造上のFact分類が揃っていても`sufficient`だけで判断せず、
+`frontier_review_required: true`と`compression_relaxed: true`を返します。
+
+Proof Bundleは構造上のcoverageと、内容・影響を確認した判断可能性を分離します。
+設計タスクでは既定Fact budgetを7から14へ自動拡張し、実装からの影響範囲、
+反証候補の短い理由・redacted excerpt、未解決事項を返します。v1.0.0で保存された
+Proof Bundleは安全側に`proof_rebuild_required`となり、再構築が必要です。
+
+### v1.1 共有Evidence
+
+`--base-bundle-id`を付けると、task contract、Proof policy、Fact budgetが一致する
+Bundle間だけDeltaを返します。path、行範囲、content hash、Evidence classがすべて
+一致したFactだけを未変更として抑止します。同一性を証明できないFactは再送し、
+baseがない、比較条件が違う場合は`delivery_mode: full`へ戻ります。
+
+```bash
+philip proof build --project homecore --task "Adapter timeoutを確認" --json
+philip proof build --project homecore --task "Adapter timeoutを確認" \
+  --base-bundle-id <previous-proof-bundle-id> --json
+philip proof expand <proof-bundle-id> --project homecore \
+  --fact <fact-id> --json
+philip proof expand <proof-bundle-id> --project homecore \
+  --fact <fact-id> --detail --max-bytes 8000 --json
+philip proof handoff <proof-bundle-id> --project homecore --json
+```
+
+Deltaはbase Bundleを取得できる受取先専用です。別チャットなどがbaseを持たない場合は
+full Bundleを使います。`proof expand`は選択済みFactだけを、秘密除去後かつ最大
+16KBで返します。`proof handoff`はBundle取得前に判断しないこと、snapshot、coverage、
+stale、frontier review、未解決事項を短く伝えます。
 
 ## 主な操作
 
@@ -35,6 +83,17 @@ tsumu security scan --project homecore --json
 tsumu git review --project homecore --json
 tsumu storage report --project homecore --json
 tsumu metrics report --project homecore --json
+tsumu route recommend --project homecore --task "Adapter設計レビュー" --json
+tsumu plan action --project homecore --kind write --target src/adapter.py --json
+philip facts build --project homecore --json
+philip proof build --project homecore \
+  --task "Adapter timeout設計をテストで検証" \
+  --criterion "契約、実装、テストを確認" --json
+philip capsule get <proof-bundle-id> --project homecore --json
+philip evidence get <fact-id> --project homecore --snapshot 42 --json
+philip delta structural --project homecore --base 41 --snapshot 42 --json
+philip answer local "execute関数はどこで定義される？" \
+  --project homecore --snapshot 42 --json
 tsumu analysis graph --project homecore --snapshot 42 --json
 tsumu analysis affected adapter.py --project homecore --snapshot 42 --json
 tsumu analysis consistency --project homecore --snapshot 42 --json
@@ -123,6 +182,79 @@ curl http://127.0.0.1:8765/v1/tasks/<task-id>/result
 CLIの`task submit`は短命プロセスで孤児タスクを作らないため、完了またはtimeoutまで
 待ちます。継続的な並列実行にはLocal APIを使用します。
 
+## v0.4の品質・推奨・測定
+
+Context Packは`evidence_coverage`、`contradiction_detected`、`stale_snapshot`、
+省略候補数、escalation理由、次のquery候補を返します。根拠不足時は断定せず、
+設計・横断・本番・security・test失敗・危険操作・矛盾・関連file変更の場合だけ
+budget拡張の理由と上限を提案します。cached Packも返却時に根拠fileの鮮度を再確認し、
+secret、DB、Rawの内容は読みません。
+
+`route recommend`は説明可能な固定ruleによる推奨だけで、AI、Codex Agent、modelを
+起動しません。`plan action`も対象、影響、復元、検証、期限、digestを返すだけで、
+書込み、削除、Git、DB、外部API、実機操作を実行しません。Task Coordinatorのstateは
+local index/search/context/検査/reportだけを表し、Codex側のstateを複製しません。
+
+v0.4のJSONは`schema_version: "1.1"`と`schema_compatibility: ["1.0"]`を持ちます。
+実際の追加取得は`search`または`inspect`へ`--session-id`を付けた時だけ記録します。
+旧`additional_retrievals`は互換fieldとして残しますが、過去から復元不能な値は
+推測で0にせず`null`です。
+
+```bash
+tsumu inspect src/adapter.py --project homecore --session-id codex-task-123 --json
+tsumu experiment record --project homecore --data-json \
+  '{"route":"tsumu_v04","task_class":"review","cold_or_warm":"cold","total_input_tokens":null}' --json
+tsumu experiment report --project homecore --json
+```
+
+比較実験はつむなし、v0.3、v0.4、Philip v1を同じschemaで記録します。実測tokenを取得できない
+場合は`null`とし、`bytes / 4`は`estimated_tokens`として分離します。記録は対象repo
+ではなく既存のつむ`runs`領域へ保存し、read-only Local APIはreportだけ公開します。
+
+## v1.0 Evidence Compiler
+
+Factは`fact_id`、snapshot、path ID、行範囲、content hashを持ち、必ずimmutable
+snapshotの原文へ戻れます。protected分類の内容はFactにしません。Fact Graphはcacheが
+壊れてもsnapshotから再構築可能です。
+
+Proof BundleはTask Contractの合格条件に対して、contract、implementation、test、
+counter-evidenceのCoverage Matrixを作ります。反証探索は常に実行し、必要な種類が
+欠ける、関連fileがstale、または判断が必要な場合はローカル完結せず圧縮を緩めます。
+architecture、security、本番、Git履歴、DB、削除、外部API、実機に関する質問は、
+coverageが十分でも`frontier_review_required`となり、削減率より確認を優先します。
+Task Capsuleは本文を再送せず、claim、coverage、未解決事項、Fact IDだけで作業を
+再開するための短い台帳です。
+
+`facts build`は既定では全FactをJSONへ出さず、件数と10件のpreviewだけを返します。
+詳細は`proof build`で選び、必要なFactだけ`evidence get`で展開します。
+`answer local`は定義場所・件数・変更fileなど検証可能な事実照会だけを対象とし、
+設計判断や品質gateを満たさない質問はCodexへ残します。
+
+### v1.0.1の設計タスク安全化
+
+`設計`、`判断基準`、`評価基準`、`方針変更`を含むタスクはarchitectureとして
+自動分類します。構造上のCoverage Matrixが揃っていても、Fact本文を人間または
+frontier reviewが確認する前は`evidence_coverage: partial`です。
+
+設計タスクでは`frontier_review_required`と`compression_relaxed`を必ず有効にし、
+明示上限がなければFact budgetを7件から14件へ拡張します。Proof Bundleには
+`structural_evidence_coverage`、`substantive_evidence_verified`、
+`decision_readiness`、影響範囲、最大2件のredact済み反証候補、未解決理由を返します。
+v1.0.0で保存されたProof Bundleは最終根拠として再利用せず、v1.0.1 policyでの
+再構築を要求します。
+
+### v1.1のDelta・Expand・Handoff
+
+Proof Bundleの`schema_version`は`2.1`です。Delta Bundleは`added_facts`、
+`updated_facts`、`removed_fact_ids`、`quality_changes`を分離し、未変更Fact本文を
+含めません。変更のないFact数、full/transmitted/suppressed bytes、reduction rateを
+実測値として返します。`transmitted_bytes`は循環する自己計測を避けるため、
+測定用`metrics`自身を除いたdelivery payloadのUTF-8 JSON bytesです。
+
+Factのあるfile内で別箇所だけが変わった場合も、file content hashが変わるため安全側に
+再送します。行移動など同一性を証明できない場合も追加・削除として扱います。削減率より
+Evidence recallを優先し、比較不能時はfull Bundleへフォールバックします。
+
 ## プロジェクト記憶と調査レシピ
 
 設計判断、命名、禁止事項、障害対策はsnapshot・根拠・confidence・期限付きで保存
@@ -137,5 +269,6 @@ tsumu recipe save adapter-check --project homecore \
 ```
 
 設計と安全モデルは [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。
 利用中のv0.2から安全に切り替える手順は
 [docs/UPGRADE_V03.md](docs/UPGRADE_V03.md)を参照してください。

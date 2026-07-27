@@ -1,4 +1,8 @@
-"""Persistent, bounded, read-only DAG task execution for Tsumu."""
+"""Persistent, bounded DAG execution for local Philip processing only.
+
+This coordinator never represents or starts Codex conversations, AI agents, or
+models.  Its states describe only local index/search/check/report commands.
+"""
 from __future__ import annotations
 
 import json
@@ -26,12 +30,16 @@ DEFAULT_OUTPUT_LIMIT = 256_000
 
 _ALLOWED: tuple[tuple[str, ...], ...] = (
     ("project", "status"), ("context", "build"), ("context", "changed"),
-    ("search",), ("inspect",), ("security", "scan"), ("git", "review"),
+    ("search",), ("inspect",), ("test",), ("security", "scan"), ("git", "review"),
     ("storage", "report"), ("homecore", "adapters"), ("homecore", "health"),
     ("stocks", "dataset", "status"), ("stocks", "backtest"),
     ("analysis", "graph"), ("analysis", "affected"), ("analysis", "consistency"),
     ("logs", "summarize"),
     ("metrics", "report"), ("memory", "list"), ("memory", "search"),
+    ("facts", "build"), ("proof", "build"), ("proof", "get"),
+    ("evidence", "get"),
+    ("capsule", "get"), ("answer", "local"),
+    ("delta", "structural"), ("delta", "verification"),
     ("session", "status"),
     ("memory", "get"), ("recipe", "list"), ("recipe", "get"), ("recipe", "plan"),
 )
@@ -40,6 +48,8 @@ _SNAPSHOT_COMMANDS = (
     ("analysis", "affected"), ("analysis", "consistency"),
     ("security", "scan"), ("storage", "report"), ("homecore", "adapters"),
     ("homecore", "health"), ("stocks", "dataset", "status"),
+    ("facts", "build"), ("proof", "build"), ("evidence", "get"),
+    ("answer", "local"), ("delta", "structural"),
 )
 # These commands can cause or refresh an index and therefore serialize by project.
 _INDEX_PREFIXES = (
@@ -59,7 +69,9 @@ def _validate_argv(argv: Sequence[str]) -> list[str]:
         raise ValueError("task argv must contain non-empty strings")
     if not any(tuple(clean[:len(prefix)]) == prefix for prefix in _ALLOWED):
         raise ValueError("command is not in the read-only task allowlist")
-    if {"--approve-local-generation", "--json"}.intersection(clean):
+    if {
+        "--approve-local-generation", "--approve-isolated-execution", "--json",
+    }.intersection(clean):
         raise ValueError("task argv contains a forbidden option")
     return clean
 

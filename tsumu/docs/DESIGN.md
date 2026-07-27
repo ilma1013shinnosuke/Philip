@@ -1,4 +1,4 @@
-# つむ（Tsumu）汎用ローカル開発支援アプリ設計書
+# Philip（旧Tsumu）汎用ローカル開発支援アプリ設計書
 
 ## 1. 目的と設計原則
 
@@ -237,3 +237,125 @@ Python 標準ライブラリと pathlib を中心にし、macOS 固有処理は 
 実装済みの核は、不変snapshot → snapshot固定search/inspect → 根拠付きContext Pack
 → 差分Pack/cache → Task DAG → ローカル解析 → Plugin → Local APIの順で依存する。
 Windows/Linux ではデータ領域、隔離Runner、resource監視adapterを交換する。
+
+## 9. v0.4 境界と互換性
+
+v0.4はv0.3への加算である。CLI、Local API、Context Packは
+`schema_version: 1.1`と`schema_compatibility: [1.0]`を返し、既存fieldを残す。
+新tableは追加せず、測定eventと比較実験は既存`runs.summary_json`へ保存する。
+
+Context Packは`evidence_coverage`、`contradiction_detected`、`stale_snapshot`、
+`omitted_relevant_candidates`、escalation情報、次query、budget拡張提案を持つ。
+矛盾を証明できない場合は`unknown`、根拠不足時の結論は非断定とする。鮮度検査は
+Pack内の安全な索引fileだけをmetadata/hashで比較し、secret、DB、Rawを開かない。
+cached Packも返却時に再検査する。budget拡張は設計、repository横断、本番、
+security、根拠不足・矛盾、test失敗、危険操作、関連file変更にだけ提案する。
+
+`route recommend`は決定的ruleでAIを実行しない。層境界、security、Git履歴、DB、
+削除、外部service、実機、根拠不足、複数Agent統合はfrontier modelと最終reviewを
+推奨する。`plan action`は対象・影響・rollback・検証・期限・digestを返すだけで、
+承認と実行はCodexと人間に残す。
+
+Task Coordinatorのstateはlocal index/search/context/inspect/check/reportだけを表す。
+Codex会話、Agent、model stateは保存・起動しない。品質testは従来どおりCLIで
+明示承認された隔離processに限定し、Coordinator/APIから承認flagを渡せない。
+
+## 10. v0.4 測定schema
+
+`context_pack_count`, `actual_followup_retrieval_count`, `cache_hit_count`,
+`evidence_suppressed_count`, `candidate_bytes`, `selected_bytes`,
+`transmitted_bytes`, `context_reduction_rate`, `cold_or_warm`を区別する。
+旧`additional_retrievals`は互換fieldだが実測followupと同値であり、過去eventから
+復元不能な値は`null`とする。
+
+比較実験は`without_tsumu`, `tsumu_v03`, `tsumu_v04`をrouteとして、task class、
+cold/warm、model/reasoning、実測input/output token、推定token、Pack bytes、
+request/followup、elapsed、test/acceptance、rework、最終指摘、qualityを保存する。
+AI利用量を取得できない場合は`null`とし、推定tokenと実測tokenを混同しない。
+
+## 11. v1.0 Evidence Compiler
+
+v1.0の中心は検索結果の圧縮ではなく、immutable snapshotから検証可能なFactを
+コンパイルすることである。
+
+```text
+Repository snapshot
+  -> deterministic Fact Graph
+  -> Task Contract
+  -> coverage + counter-evidence pass
+  -> Proof Bundle
+  -> compact Task Capsule
+  -> on-demand Evidence expansion
+```
+
+Fact IDはsnapshot、path ID、行範囲、content hashから決定的に生成する。対応する
+handleだけをPhilip領域へ保存し、原文は既存snapshot blobを参照する。secret、DB、
+Raw、binaryはFact対象外である。Fact GraphとProof Bundleのtableは派生cacheであり、
+削除されても対象repositoryに触れず再構築できる。
+
+Task Contractは目的、acceptance criteria、必要なevidence classを持つ。Proof Bundleは
+claim、支持Fact、反証候補、Coverage Matrix、stale、未解決事項を返す。必要classが
+欠ける場合は断定せず`partial`または`insufficient`とする。反証候補がない場合も
+counter searchを実施済みであることと、未実施であることを区別する。
+architecture、security、本番、Git履歴、DB、削除、外部API、実機は独立したrisk
+gateで判定し、coverageがcompleteでも圧縮緩和とfrontier reviewを要求する。
+
+Local Answer Gateは定義場所、symbol、import、件数、変更fileなどsnapshotから
+決定できる事実照会だけを完結可能とする。設計、architecture、security判断、
+複数根拠の意味統合はCodexへ残す。Structural Deltaはfile全文ではなくsymbolの追加・
+削除とcontent hash変化を返し、Verification Deltaは前回検査から増減した失敗だけを
+返す。
+
+CLIの正式入口は`philip`である。`tsumu`、`workbench`、旧DB保存場所、既存JSON fieldは
+移行期間中の互換入口として維持する。製品表示と技術schemaを分け、JSON fieldには
+執事風の比喩語を使用しない。
+
+## 12. v1.0.1 False-sufficient防止
+
+routeとProofは一つの決定的risk分類器を共有する。日本語の「設計する」、判断基準、
+評価基準、方針変更、層境界をarchitecture riskとして扱う。高リスクタスクでは
+構造上のcoverageがcompleteでも最終的な`evidence_coverage`を安全側へ落とし、
+frontier reviewなしにquality gateを通さない。
+
+`structural_evidence_coverage`は必要な分類の存在、`substantive_evidence_verified`は
+選択箇所の関連度と設計影響確認、`decision_readiness`はCodexが判断を開始できるかを
+表す。設計タスクではsource Factから依存graphを辿った`impact_scope`がcompleteで
+なければ未解決とする。反証候補は負の語が実際の周辺行にあるものだけを最大2件返し、
+値をredactした短いexcerptと理由を付ける。
+
+Proof policy versionはbundle IDへ含める。旧policyの保存済みBundleはそのまま信用せず、
+`proof_rebuild_required`、`partial`、frontier reviewとして返す。
+
+## 13. v1.1 Shared Evidence
+
+v1.1はAI、Agent、IDEを実行・複製せず、同じEvidenceを複数の受取先で再利用する。
+Proof BundleのJSONを中立形式とし、専用のCodex/Cursor変換は持たない。
+
+Delta Bundleは`base_bundle_id`とcurrent Bundleを比較する。task contract、
+Proof policy、Fact budgetが一致しない、またはbaseを取得できない場合はfull Bundleへ
+フォールバックする。未変更判定にはproject境界内のpath ID、行範囲、content hash、
+Evidence classの完全一致を要求する。mtime、検索順位、Fact IDだけでは抑止しない。
+
+```text
+same identity proven -> suppress and count
+content changed       -> updated fact
+identity uncertain    -> added + removed
+base unavailable      -> full bundle
+contract/policy/budget mismatch -> full bundle
+```
+
+Fact差分とは別にcoverage、stale、frontier review、decision readiness、unresolved、
+quality gate、impact scopeの変化を`quality_changes`へ含める。削除済みFact IDも必ず
+通知し、過去のEvidenceが残り続けることを防ぐ。Delta利用者はbase Bundleを取得済みで
+なければならず、baseの有無を確認できない受取先はfull Bundleを使う。
+`transmitted_bytes`は`metrics` objectを除いたcanonical compact JSONのUTF-8 bytesと
+定義し、自己参照する測定fieldによる値の揺れを避ける。
+
+Safe ExpandはProofに選択されたFactだけを対象とする。summaryは既定800 bytes、
+detailは既定8KB、hard limitは16KBで、どちらも共通redaction経路を通す。Handoffは
+snapshot、coverage、stale、frontier review、未解決事項と、Bundle取得前に判断しない
+指示だけを返し、会話全文やAI状態を保存しない。
+
+品質の原則は、同一性を証明できる場合だけ省略することである。false sufficient、
+stale見逃し、secret露出、別project混入、変更Fact抑止のいずれかがあれば、削減率に
+かかわらずリリースを停止する。

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,14 @@ from .context import build_context_pack, session_status
 from .backtest import run_sma_crossover
 from .indexer import index
 from .logs import summarize_log
-from .metrics import metrics_report
+from .metrics import experiment_report, metrics_report, record_experiment
+from .advisory import action_plan, route_recommend
+from .evidence import (
+    build_proof_bundle, compile_facts, expand_evidence, get_evidence,
+    get_proof_bundle, local_answer, proof_delta, proof_handoff, task_capsule,
+)
+from .delta import structural_delta, verification_delta
+from .identity import product_identity
 from .analysis import affected, build_graph
 from .consistency import review_consistency
 from .memory import (
@@ -23,15 +31,26 @@ from .resources import resource_snapshot
 from .plugins import homecore_adapters, homecore_health, stocks_dataset_status
 from .reports import findings, git_review, inspect, search, security_scan, storage
 from .runner import quality
-from .store import add_project, connect, project
+from .store import add_project, connect, project, record_run
 
 
 def envelope(command: str, data: Any, project_name: str | None = None) -> dict[str, Any]:
-    return {"schema_version": "1.0", "ok": True, "command": command, "project": project_name, "data": data}
+    return {
+        "schema_version": "1.1",
+        "schema_compatibility": ["1.0"],
+        "ok": True,
+        "command": command,
+        "project": project_name,
+        "product": product_identity(),
+        "data": data,
+    }
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="tsumu", description="必要な情報だけを紡ぐローカル開発の相棒")
+    root = argparse.ArgumentParser(
+        prog="philip",
+        description="必要な根拠だけを整えるローカル開発執事（旧Tsumu）",
+    )
     root.add_argument("--version", action="version", version=__version__)
     subs = root.add_subparsers(dest="area", required=True)
 
@@ -68,10 +87,12 @@ def parser() -> argparse.ArgumentParser:
     search_p.add_argument("--project")
     search_p.add_argument("--limit", type=int, default=20)
     search_p.add_argument("--snapshot", type=int)
+    search_p.add_argument("--session-id")
     inspect_p = subs.add_parser("inspect")
     inspect_p.add_argument("target")
     inspect_p.add_argument("--project")
     inspect_p.add_argument("--snapshot", type=int)
+    inspect_p.add_argument("--session-id")
 
     test_p = subs.add_parser("test")
     test_p.add_argument("--project")
@@ -97,6 +118,83 @@ def parser() -> argparse.ArgumentParser:
     metrics_report_p = metrics_sub.add_parser("report")
     metrics_report_p.add_argument("--project")
     metrics_report_p.add_argument("--limit", type=int, default=100)
+    experiment_p = subs.add_parser("experiment")
+    experiment_sub = experiment_p.add_subparsers(dest="action", required=True)
+    experiment_record_p = experiment_sub.add_parser("record")
+    experiment_record_p.add_argument("--project")
+    experiment_record_p.add_argument("--data-json", required=True)
+    experiment_report_p = experiment_sub.add_parser("report")
+    experiment_report_p.add_argument("--project")
+    experiment_report_p.add_argument("--limit", type=int, default=100)
+    route_p = subs.add_parser("route")
+    route_sub = route_p.add_subparsers(dest="action", required=True)
+    route_recommend_p = route_sub.add_parser("recommend")
+    route_recommend_p.add_argument("--project")
+    route_recommend_p.add_argument("--task", required=True)
+    plan_p = subs.add_parser("plan")
+    plan_sub = plan_p.add_subparsers(dest="action", required=True)
+    plan_action_p = plan_sub.add_parser("action")
+    plan_action_p.add_argument("--project")
+    plan_action_p.add_argument(
+        "--kind", dest="planned_action", required=True,
+        choices=("write", "delete", "git", "db", "external_api", "device"),
+    )
+    plan_action_p.add_argument("--target", dest="targets", action="append", required=True)
+    facts_p = subs.add_parser("facts")
+    facts_sub = facts_p.add_subparsers(dest="action", required=True)
+    facts_build_p = facts_sub.add_parser("build")
+    facts_build_p.add_argument("--project")
+    facts_build_p.add_argument("--snapshot", type=int)
+    facts_build_p.add_argument("--limit", type=int, default=5000)
+    facts_build_p.add_argument("--include-facts", action="store_true")
+    proof_p = subs.add_parser("proof")
+    proof_sub = proof_p.add_subparsers(dest="action", required=True)
+    proof_build_p = proof_sub.add_parser("build")
+    proof_build_p.add_argument("--project")
+    proof_build_p.add_argument("--task", required=True)
+    proof_build_p.add_argument(
+        "--criterion", dest="criteria", action="append", default=[]
+    )
+    proof_build_p.add_argument("--snapshot", type=int)
+    proof_build_p.add_argument("--max-facts", type=int)
+    proof_build_p.add_argument("--base-bundle-id")
+    proof_get_p = proof_sub.add_parser("get")
+    proof_get_p.add_argument("proof_bundle_id")
+    proof_get_p.add_argument("--project")
+    proof_expand_p = proof_sub.add_parser("expand")
+    proof_expand_p.add_argument("proof_bundle_id")
+    proof_expand_p.add_argument("--fact", required=True)
+    proof_expand_p.add_argument("--project")
+    proof_expand_p.add_argument("--detail", action="store_true")
+    proof_expand_p.add_argument("--max-bytes", type=int)
+    proof_handoff_p = proof_sub.add_parser("handoff")
+    proof_handoff_p.add_argument("proof_bundle_id")
+    proof_handoff_p.add_argument("--project")
+    evidence_p = subs.add_parser("evidence")
+    evidence_sub = evidence_p.add_subparsers(dest="action", required=True)
+    evidence_get_p = evidence_sub.add_parser("get")
+    evidence_get_p.add_argument("fact_id")
+    evidence_get_p.add_argument("--project")
+    evidence_get_p.add_argument("--snapshot", type=int, required=True)
+    capsule_p = subs.add_parser("capsule")
+    capsule_sub = capsule_p.add_subparsers(dest="action", required=True)
+    capsule_get_p = capsule_sub.add_parser("get")
+    capsule_get_p.add_argument("proof_bundle_id")
+    capsule_get_p.add_argument("--project")
+    answer_p = subs.add_parser("answer")
+    answer_sub = answer_p.add_subparsers(dest="action", required=True)
+    answer_local_p = answer_sub.add_parser("local")
+    answer_local_p.add_argument("question")
+    answer_local_p.add_argument("--project")
+    answer_local_p.add_argument("--snapshot", type=int)
+    delta_p = subs.add_parser("delta")
+    delta_sub = delta_p.add_subparsers(dest="action", required=True)
+    delta_structural_p = delta_sub.add_parser("structural")
+    delta_structural_p.add_argument("--project")
+    delta_structural_p.add_argument("--base", type=int, required=True)
+    delta_structural_p.add_argument("--snapshot", type=int, required=True)
+    delta_verification_p = delta_sub.add_parser("verification")
+    delta_verification_p.add_argument("--project")
     resources_p = subs.add_parser("resources")
     resources_sub = resources_p.add_subparsers(dest="action", required=True)
     resources_sub.add_parser("status")
@@ -251,6 +349,86 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         return envelope(command, {"root": str(root), "mode": "read-only", **result}, name)
     if args.area == "session":
         return envelope(command, session_status(name, args.session_id), name)
+    if args.area == "route":
+        return envelope(command, route_recommend(args.task), name)
+    if args.area == "plan":
+        return envelope(
+            command, action_plan(name, args.planned_action, args.targets), name
+        )
+    if args.area == "experiment":
+        if args.action == "report":
+            data = experiment_report(name, args.limit)
+        else:
+            try:
+                values = json.loads(args.data_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError("--data-json must be valid JSON") from exc
+            data = record_experiment(name, values)
+        return envelope(command, data, name)
+    if args.area == "facts":
+        graph = compile_facts(name, args.snapshot, limit=args.limit)
+        if not args.include_facts:
+            graph["fact_preview"] = [
+                {
+                    "fact_id": item["fact_id"], "kind": item["kind"],
+                    "evidence_class": item["evidence_class"],
+                    "path": item["path"], "line_start": item["line_start"],
+                }
+                for item in graph.pop("facts")[:10]
+            ]
+        return envelope(
+            command, graph, name,
+        )
+    if args.area == "proof":
+        if args.action == "get":
+            return envelope(
+                command, get_proof_bundle(name, args.proof_bundle_id), name
+            )
+        if args.action == "expand":
+            return envelope(
+                command,
+                expand_evidence(
+                    name, args.proof_bundle_id, args.fact,
+                    detail=args.detail, max_bytes=args.max_bytes,
+                ),
+                name,
+            )
+        if args.action == "handoff":
+            return envelope(
+                command, proof_handoff(name, args.proof_bundle_id), name
+            )
+        proof = build_proof_bundle(
+                name, args.task, criteria=args.criteria,
+                snapshot_id=args.snapshot, max_facts=args.max_facts,
+            )
+        data = (
+            proof_delta(
+                name, proof["proof_bundle_id"], args.base_bundle_id,
+            )
+            if args.base_bundle_id else proof
+        )
+        return envelope(command, data, name)
+    if args.area == "evidence":
+        return envelope(
+            command, get_evidence(name, args.fact_id, args.snapshot), name
+        )
+    if args.area == "capsule":
+        return envelope(
+            command, task_capsule(name, args.proof_bundle_id), name
+        )
+    if args.area == "answer":
+        return envelope(
+            command,
+            local_answer(name, args.question, snapshot_id=args.snapshot),
+            name,
+        )
+    if args.area == "delta":
+        data = (
+            structural_delta(name, args.base, args.snapshot)
+            if args.action == "structural"
+            else verification_delta(name)
+        )
+        return envelope(command, data, name)
     if args.area == "context":
         if args.action == "build":
             selected = args.snapshot
@@ -267,22 +445,49 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             )
         return envelope(command, index(name, root), name)
     if args.area == "search":
+        started = time.perf_counter()
         selected = args.snapshot
         if selected is None:
             selected = index(name, root)["snapshot"]
-        return envelope(
+        result = envelope(
             command,
             {"query": args.query, "snapshot": selected,
              "matches": search(name, args.query, args.limit, selected)},
             name,
         )
+        if args.session_id:
+            record_run(name, "context_followup", round(
+                (time.perf_counter() - started) * 1000
+            ), {
+                "session_id": args.session_id,
+                "command": "search",
+                "snapshot_id": selected,
+            })
+        return result
     if args.area == "inspect":
+        started = time.perf_counter()
         selected = args.snapshot
         if selected is None:
             selected = index(name, root)["snapshot"]
-        return envelope(command, inspect(name, args.target, selected), name)
+        result = envelope(command, inspect(name, args.target, selected), name)
+        if args.session_id:
+            record_run(name, "context_followup", round(
+                (time.perf_counter() - started) * 1000
+            ), {
+                "session_id": args.session_id,
+                "command": "inspect",
+                "snapshot_id": selected,
+            })
+        return result
     if args.area == "test":
-        return envelope(command, quality(root, args.approve_isolated_execution), name)
+        result = quality(root, args.approve_isolated_execution)
+        if result.get("executed"):
+            record_run(name, "verification", 0, {
+                "passed": result.get("passed"),
+                "failures": result.get("failures", []),
+                "result_count": len(result.get("results", [])),
+            })
+        return envelope(command, result, name)
     if args.area == "security":
         selected = args.snapshot if args.snapshot is not None else index(name, root)["snapshot"]
         return envelope(command, security_scan(name, snapshot_id=selected), name)
@@ -388,7 +593,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) if json_mode else _human(payload))
         return 0
     except (ValueError, OSError) as exc:
-        payload = {"schema_version": "1.0", "ok": False, "error": {"type": type(exc).__name__, "message": str(exc)}}
+        payload = {
+            "schema_version": "1.1",
+            "schema_compatibility": ["1.0"],
+            "ok": False,
+            "error": {"type": type(exc).__name__, "message": str(exc)},
+        }
         print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) if json_mode else f"error: {exc}", file=sys.stderr)
         return 2
 

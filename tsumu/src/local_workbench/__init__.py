@@ -1,3 +1,3 @@
-"""Tsumu local development companion."""
+"""Philip local development steward, formerly Tsumu."""
 
-__version__ = "0.3.0"
+__version__ = "1.1.0"

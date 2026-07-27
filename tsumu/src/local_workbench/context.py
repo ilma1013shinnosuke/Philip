@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from . import __version__
 from .reports import _blob_text, redact_text, rows, search
-from .store import connect, current_snapshot_id, snapshot_row
+from .store import connect, current_snapshot_id, project as project_row, record_run, snapshot_row
 
-PACK_SCHEMA_VERSION = "1.0"
+PACK_SCHEMA_VERSION = "1.1"
 BUILDER_VERSION = "context-builder-v1"
 RANKER_VERSION = "local-ranker-v2"
 POLICY_VERSION = "safe-read-v1"
@@ -149,6 +151,88 @@ def _session_state(
     return (session["last_pack_id"] if session else None), ledger, digest
 
 
+def _coverage(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "insufficient"
+    strong = sum(float(item.get("relevance", 0)) >= .4 for item in items)
+    paths = {item.get("path_id") for item in items}
+    if strong >= 2 and len(paths) >= 2:
+        return "sufficient"
+    return "partial"
+
+
+def _contradiction(items: list[dict[str, Any]]) -> bool | str:
+    assignments: dict[str, set[str]] = {}
+    for item in items:
+        for key, value in re.findall(
+            r"(?m)^\s*([A-Z][A-Z0-9_]{2,})\s*[:=]\s*([\"']?[\w.-]+[\"']?)\s*$",
+            item.get("excerpt", ""),
+        ):
+            assignments.setdefault(key, set()).add(value)
+    comparable = [values for values in assignments.values() if values]
+    if not comparable:
+        return "unknown"
+    return any(len(values) > 1 for values in comparable)
+
+
+def _stale_evidence(project: str, snapshot_id: int, items: list[dict[str, Any]]) -> bool:
+    if not items:
+        return False
+    root = Path(project_row(project)["root"]).resolve(strict=True)
+    indexed = {row["path_id"]: row for row in rows(project, snapshot_id)}
+    for item in items:
+        row = indexed.get(item["path_id"])
+        if row is None or row["category"] in {"secret", "database", "raw"}:
+            continue
+        path = root / row["path"]
+        try:
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root):
+                return True
+            before = path.stat()
+            if before.st_size == row["size"] and before.st_mtime_ns == row["mtime_ns"]:
+                continue
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            after = path.stat()
+            if (
+                before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns
+                or digest.hexdigest() != row["sha256"]
+            ):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _escalation(
+    question: str, coverage: str, contradiction: bool | str, stale: bool
+) -> tuple[list[str], dict[str, Any]]:
+    rules = (
+        ("design_change", r"(?i)\b(architecture|design|boundary|refactor)\b|設計|層境界"),
+        ("cross_repository", r"(?i)\b(across|cross[-_ ]repository|multiple repos)\b|横断|複数リポジトリ"),
+        ("production_impact", r"(?i)\b(production|deploy|release)\b|本番|リリース"),
+        ("security", r"(?i)\b(security|secret|credential|auth)\b|秘密|認証|セキュリティ"),
+        ("test_failure", r"(?i)\b(test failure|tests failed|failing test)\b|テスト失敗"),
+        ("dangerous_operation", r"(?i)\b(database|\\bdb\\b|git|delete|external api|device)\b|DB|削除|外部API|実機"),
+    )
+    reasons = [name for name, pattern in rules if re.search(pattern, question)]
+    if coverage in {"partial", "insufficient"}:
+        reasons.append("insufficient_evidence")
+    if contradiction is True:
+        reasons.append("contradictory_evidence")
+    if stale:
+        reasons.append("related_files_changed")
+    reasons = list(dict.fromkeys(reasons))
+    return reasons, {
+        "recommended": bool(reasons),
+        "reasons": reasons,
+        "recommended_max_bytes": 16_000 if reasons else None,
+    }
+
+
 def _validate_base_pack(
     base_pack_id: str | None, project: str, snapshot_id: int
 ) -> dict[str, Any] | None:
@@ -232,6 +316,13 @@ def _pack_id(payload: dict[str, Any]) -> str:
     material = json.loads(json.dumps(payload))
     material.pop("pack_id", None)
     material.pop("cache", None)
+    # These fields describe the live repository at response time.  Excluding
+    # them keeps the immutable cached pack identity stable when a later read
+    # discovers that its evidence has become stale.
+    material.pop("stale_snapshot", None)
+    material.pop("escalation_required", None)
+    material.pop("escalation_reasons", None)
+    material.pop("budget_extension", None)
     material.get("budget", {}).pop("transmitted_bytes", None)
     material.get("tokens", {}).pop("transmitted", None)
     return hashlib.sha256(_canonical(material)).hexdigest()
@@ -265,6 +356,7 @@ def build_context_pack(
     session_id: str | None = None,
     adaptive_budget: bool = False,
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     requested_max_bytes = int(max_bytes)
     budget_reason = "explicit_budget"
     if adaptive_budget:
@@ -298,13 +390,44 @@ def build_context_pack(
         ).fetchone()
     if cached is not None:
         payload = json.loads(cached["payload_json"])
+        cached_items = []
+        for item in payload.get("evidence", []):
+            path = payload.get("paths", {}).get(item.get("path_ref"), {})
+            if path.get("path_id"):
+                cached_items.append({**item, "path_id": path["path_id"]})
+        stale = _stale_evidence(project, selected_snapshot, cached_items)
+        payload["stale_snapshot"] = stale
+        reasons, recommendation = _escalation(
+            question,
+            payload.get("evidence_coverage", "unknown"),
+            payload.get("contradiction_detected", "unknown"),
+            stale,
+        )
+        payload["escalation_required"] = bool(reasons)
+        payload["escalation_reasons"] = reasons
+        payload["budget_extension"] = recommendation
         payload["cache"] = {"hit": True, "key": cache_key}
         _finalize(payload, estimator)
+        record_run(project, "context_pack", round((time.perf_counter() - started) * 1000), {
+            "cache_hit": True, "pack_id": payload["pack_id"],
+            "session_id": session_id, "transmitted_bytes": payload["budget"]["transmitted_bytes"],
+        })
         return payload
 
     evidence, next_candidates, candidate_bytes = _candidate_evidence(
         project, selected_snapshot, question, limit
     )
+    # Later serialization replaces path_id with path_ref in ``evidence``.
+    # Keep an independent copy for the final live-state freshness check.
+    quality_items = [dict(item) for item in evidence]
+    coverage = _coverage(quality_items)
+    contradiction = _contradiction(quality_items)
+    stale = _stale_evidence(project, selected_snapshot, quality_items)
+    escalation_reasons, budget_recommendation = _escalation(
+        question, coverage, contradiction, stale
+    )
+    candidate_selection_count = len(quality_items)
+    lower_candidate_count = len(next_candidates)
     if auto_base and base_pack is not None:
         previous_window = max(1, len(base_pack.get("evidence", [])))
         evidence = evidence[:previous_window]
@@ -369,6 +492,7 @@ def build_context_pack(
     selected_bytes = sum(len(_canonical(item)) for item in evidence)
     payload: dict[str, Any] = {
         "schema_version": PACK_SCHEMA_VERSION,
+        "schema_compatibility": ["1.0"],
         "pack_id": "",
         "base_pack_id": base_pack_id,
         "cache_key": cache_key,
@@ -380,7 +504,8 @@ def build_context_pack(
         "conclusion_candidates": [{
             "text": (
                 f"{len(evidence)} relevant evidence location(s) selected locally."
-                if evidence else "No local evidence matched the question."
+                if evidence and coverage == "sufficient"
+                else "Evidence is incomplete; no definitive conclusion should be drawn."
             ),
             "confidence": "candidate_only",
         }],
@@ -398,6 +523,17 @@ def build_context_pack(
             ),
         }],
         "next_candidates": next_candidates,
+        "evidence_coverage": coverage,
+        "contradiction_detected": contradiction,
+        "stale_snapshot": stale,
+        "omitted_relevant_candidates": 0,
+        "escalation_required": bool(escalation_reasons),
+        "escalation_reasons": escalation_reasons,
+        "recommended_next_query": (
+            (question.strip() + " implementation contract test")[:240]
+            if coverage != "sufficient" or lower_candidate_count else None
+        ),
+        "budget_extension": budget_recommendation,
         "delta": {
             "included": base_pack is not None,
             "changed_count": len(evidence) if base_pack is not None else None,
@@ -448,8 +584,21 @@ def build_context_pack(
         else:
             raise ValueError("context pack budget is too small for the required envelope")
         encoded = _finalize(payload, estimator)
+    final_stale = stale or _stale_evidence(project, selected_snapshot, quality_items)
+    if final_stale != payload["stale_snapshot"]:
+        payload["stale_snapshot"] = final_stale
+        escalation_reasons, budget_recommendation = _escalation(
+            question, coverage, contradiction, final_stale
+        )
+        payload["escalation_required"] = bool(escalation_reasons)
+        payload["escalation_reasons"] = escalation_reasons
+        payload["budget_extension"] = budget_recommendation
     if payload.get("session") is not None:
         payload["session"]["recorded_count"] = len(payload["evidence"])
+    payload["omitted_relevant_candidates"] = (
+        lower_candidate_count
+        + max(0, candidate_selection_count - len(payload["evidence"]) - already_sent_count)
+    )
     transmitted = len(encoded)
     payload["budget"]["transmitted_bytes"] = transmitted
     payload["tokens"]["transmitted"] = estimator.estimate(encoded)
@@ -504,4 +653,8 @@ def build_context_pack(
                         payload["pack_id"], payload["pack_id"],
                     ),
                 )
+    record_run(project, "context_pack", round((time.perf_counter() - started) * 1000), {
+        "cache_hit": False, "pack_id": payload["pack_id"],
+        "session_id": session_id, "transmitted_bytes": payload["budget"]["transmitted_bytes"],
+    })
     return payload

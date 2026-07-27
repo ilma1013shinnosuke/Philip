@@ -168,6 +168,28 @@ CREATE TABLE IF NOT EXISTS session_evidence (
 );
 CREATE INDEX IF NOT EXISTS session_evidence_pack
   ON session_evidence(project, session_id, last_pack_id);
+CREATE TABLE IF NOT EXISTS evidence_handles (
+  fact_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name),
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+  path_id TEXT NOT NULL,
+  line_start INTEGER NOT NULL,
+  line_end INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS evidence_handles_snapshot
+  ON evidence_handles(project, snapshot_id);
+CREATE TABLE IF NOT EXISTS proof_bundles (
+  proof_bundle_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name),
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+  task_digest TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS proof_bundles_project
+  ON proof_bundles(project, snapshot_id, created_at DESC);
 """
 
 

@@ -1,4 +1,4 @@
-"""Small localhost-only JSON API for Tsumu's read-only commands."""
+"""Small localhost-only JSON API for Philip's read-only commands."""
 
 from __future__ import annotations
 
@@ -28,6 +28,19 @@ _READ_ONLY_COMMANDS = {
     ("git", "review"),
     ("storage", "report"),
     ("metrics", "report"),
+    ("experiment", "report"),
+    ("route", "recommend"),
+    ("plan", "action"),
+    ("facts", "build"),
+    ("proof", "build"),
+    ("proof", "get"),
+    ("proof", "expand"),
+    ("proof", "handoff"),
+    ("evidence", "get"),
+    ("capsule", "get"),
+    ("answer", "local"),
+    ("delta", "structural"),
+    ("delta", "verification"),
     ("resources", "status"),
     ("analysis", "graph"),
     ("analysis", "affected"),
@@ -47,7 +60,12 @@ _READ_ONLY_COMMANDS = {
 
 
 def _response(ok: bool, **values: Any) -> dict[str, Any]:
-    return {"schema_version": "1.0", "ok": ok, **values}
+    return {
+        "schema_version": "1.1",
+        "schema_compatibility": ["1.0"],
+        "ok": ok,
+        **values,
+    }
 
 
 def run_command(argv: Any) -> tuple[int, dict[str, Any]]:
@@ -69,7 +87,7 @@ def run_command(argv: Any) -> tuple[int, dict[str, Any]]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "TsumuAPI/1"
+    server_version = "PhilipAPI/1"
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -184,10 +202,10 @@ class Handler(BaseHTTPRequestHandler):
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     address = ipaddress.ip_address(host)
     if not address.is_loopback:
-        raise ValueError("Tsumu API can bind only to a loopback address")
+        raise ValueError("Philip API can bind only to a loopback address")
     server = ThreadingHTTPServer((host, port), Handler)
     server.coordinator = TaskCoordinator()  # type: ignore[attr-defined]
-    print(f"Tsumu API listening on http://{host}:{server.server_port} (read-only)")
+    print(f"Philip API listening on http://{host}:{server.server_port} (read-only)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -198,7 +216,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
 
 
 def main() -> int:
-    arg_parser = argparse.ArgumentParser(description="Tsumu localhost read-only API")
+    arg_parser = argparse.ArgumentParser(description="Philip localhost read-only API")
     arg_parser.add_argument("--host", default="127.0.0.1")
     arg_parser.add_argument("--port", type=int, default=8765)
     args = arg_parser.parse_args()

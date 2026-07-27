@@ -3,9 +3,10 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
+# Keep the distribution identifier for in-place upgrades from Tsumu.
 name = "tsumu-dev-companion"
-version = "0.3.0"
-description = "Tsumu: a token-efficient, read-only-first local development companion"
+version = "1.1.0"
+description = "Philip: a proof-oriented, read-only-first local development steward"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -13,8 +14,10 @@ dependencies = []
 
 [project.scripts]
 tsumu = "local_workbench.cli:main"
+philip = "local_workbench.cli:main"
 workbench = "local_workbench.cli:main"
 tsumu-api = "local_workbench.api:main"
+philip-api = "local_workbench.api:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
