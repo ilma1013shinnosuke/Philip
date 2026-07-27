@@ -37,6 +37,7 @@ _ALLOWED: tuple[tuple[str, ...], ...] = (
     ("logs", "summarize"),
     ("metrics", "report"), ("memory", "list"), ("memory", "search"),
     ("facts", "build"), ("proof", "build"), ("proof", "get"),
+    ("prepare",),
     ("evidence", "get"),
     ("capsule", "get"), ("answer", "local"),
     ("delta", "structural"), ("delta", "verification"),
@@ -48,12 +49,12 @@ _SNAPSHOT_COMMANDS = (
     ("analysis", "affected"), ("analysis", "consistency"),
     ("security", "scan"), ("storage", "report"), ("homecore", "adapters"),
     ("homecore", "health"), ("stocks", "dataset", "status"),
-    ("facts", "build"), ("proof", "build"), ("evidence", "get"),
+    ("facts", "build"), ("proof", "build"), ("prepare",), ("evidence", "get"),
     ("answer", "local"), ("delta", "structural"),
 )
 # These commands can cause or refresh an index and therefore serialize by project.
 _INDEX_PREFIXES = (
-    ("project", "status"), ("context", "changed"),
+    ("project", "status"), ("context", "changed"), ("prepare",),
 )
 
 

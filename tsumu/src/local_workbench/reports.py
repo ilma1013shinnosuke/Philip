@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .snapshot_view import SnapshotView
 from .store import connect, current_snapshot_id
 
 # Reports intentionally return locations and redacted metadata instead of secrets.
@@ -44,7 +45,9 @@ def rows(project_name: str, snapshot_id: int | None = None):
         ).fetchall()
 
 
-def _blob_text(row: Any) -> str | None:
+def _blob_text(row: Any, view: SnapshotView | None = None) -> str | None:
+    if view is not None:
+        return view.text(dict(row) if not isinstance(row, dict) else row)
     if not row["is_text"] or not row["blob_sha256"]:
         return None
     with connect() as db:
@@ -59,95 +62,187 @@ def _blob_text(row: Any) -> str | None:
         return None
 
 
+def _query_terms(query: str) -> tuple[list[str], bool]:
+    terms = list(dict.fromkeys(
+        term.lower()
+        for term in re.findall(
+            r"[A-Za-z0-9_.-]+|[\u3040-\u30ff\u3400-\u9fff]+", query
+        )
+        if len(term) > 1
+    ))
+    asks_for_tests = any(
+        term in {"test", "tests", "testing", "pytest", "テスト", "試験"}
+        for term in terms
+    )
+    return terms, asks_for_tests
+
+
+def _score_search_row(
+    row: dict[str, Any],
+    text: str | None,
+    terms: list[str],
+    asks_for_tests: bool,
+    selected: int,
+) -> dict[str, Any] | None:
+    if not row["is_text"]:
+        return None
+    path = row["path"]
+    path_lower = path.lower()
+    basename = Path(path).stem.lower()
+    category = row["category"]
+    symbols = json.loads(row["symbols_json"])
+    non_import_symbols = [
+        symbol
+        for symbol in symbols
+        if str(symbol.get("kind", "")).lower() != "import"
+    ]
+    symbol_matches = [
+        (
+            symbol,
+            sum(term in str(symbol.get("name", "")).lower() for term in terms),
+        )
+        for symbol in non_import_symbols
+    ]
+    symbol, symbol_terms = max(
+        symbol_matches, key=lambda item: item[1], default=({}, 0)
+    )
+    path_terms = sum(term in path_lower for term in terms)
+    exact_name_terms = sum(
+        term == basename or term == str(symbol.get("name", "")).lower()
+        for term in terms
+    )
+    best_line, body_terms, heading_terms, import_only = 1, 0, 0, False
+    if text is not None:
+        for number, line in enumerate(text.splitlines(), 1):
+            lowered = line.lower()
+            matched = sum(term in lowered for term in terms)
+            heading = (
+                matched
+                if re.match(
+                    r"^\s*(#{1,6}\s+|(?:class|def|async def)\s+)", line
+                )
+                else 0
+            )
+            is_import = bool(
+                re.match(r"^\s*(?:from\s+\S+\s+import|import\s+\S+)", line)
+            )
+            candidate = (heading * 2 + matched, matched, -number)
+            current = (
+                heading_terms * 2 + body_terms,
+                body_terms,
+                -best_line,
+            )
+            if candidate > current:
+                best_line = number
+                body_terms = matched
+                heading_terms = heading
+                import_only = is_import
+    matched_terms = max(path_terms, symbol_terms, body_terms)
+    if matched_terms == 0:
+        return None
+    score = (
+        (
+            30
+            if exact_name_terms and (len(terms) <= 2 or matched_terms >= 2)
+            else 8 if exact_name_terms else 0
+        )
+        + min(25, matched_terms * 5)
+        + min(18, symbol_terms * 6)
+        + min(16, heading_terms * 8)
+        + min(10, path_terms * 3)
+    )
+    reasons: list[str] = []
+    if exact_name_terms:
+        reasons.append("exact_name")
+    if matched_terms >= 2:
+        reasons.append("multi_term")
+    if category == "document" and re.search(
+        r"(design|architecture|contract|spec|設計|仕様)", path_lower
+    ):
+        score += 30
+        reasons.append("official_design")
+    if category == "source" and "adapter" in path_lower:
+        score += 14
+        reasons.append("adapter_implementation")
+    if category == "test":
+        score += 7 if asks_for_tests else -8
+        reasons.append("corresponding_test" if asks_for_tests else "test_support")
+    if import_only:
+        score -= 20
+        reasons.append("import_only_penalty")
+    line = (
+        int(symbol.get("line", best_line))
+        if symbol_terms >= body_terms else best_line
+    )
+    end = (
+        int(symbol.get("end", line))
+        if symbol_terms >= body_terms else line
+    )
+    return {
+        "snapshot": selected,
+        "path_id": row["path_id"],
+        "path": path,
+        "line_start": line,
+        "line_end": end,
+        "match": (
+            "symbol"
+            if symbol_terms >= body_terms and symbol_terms
+            else "heading" if heading_terms else "content"
+        ),
+        "score": max(1, score),
+        "relevance": round(min(1.0, max(0.01, score / 100)), 3),
+        "reason": reasons[0] if len(reasons) == 1 else reasons or ["term_match"],
+        "matched_terms": matched_terms,
+    }
+
+
+def search_many(
+    project_name: str,
+    queries: dict[str, str],
+    limits: dict[str, int],
+    snapshot_id: int | None = None,
+    *,
+    view: SnapshotView | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    snapshot_view = view or SnapshotView.load(project_name, snapshot_id)
+    parsed = {
+        name: _query_terms(query) for name, query in queries.items()
+    }
+    results: dict[str, list[dict[str, Any]]] = {
+        name: [] for name in queries
+    }
+    for row in snapshot_view.rows:
+        if not row["is_text"]:
+            continue
+        text = snapshot_view.text(row)
+        for name, (terms, asks_for_tests) in parsed.items():
+            scored = _score_search_row(
+                row, text, terms, asks_for_tests, snapshot_view.snapshot_id
+            )
+            if scored is not None:
+                results[name].append(scored)
+    for name, items in results.items():
+        results[name] = sorted(
+            items, key=lambda result: (-result["score"], result["path"])
+        )[:limits[name]]
+    return results
+
+
 def search(
     project_name: str,
     query: str,
     limit: int = 20,
     snapshot_id: int | None = None,
+    *,
+    view: SnapshotView | None = None,
 ) -> list[dict[str, Any]]:
-    selected = current_snapshot_id(project_name) if snapshot_id is None else int(snapshot_id)
-    terms = list(dict.fromkeys(
-        term.lower() for term in re.findall(r"[A-Za-z0-9_.-]+|[\u3040-\u30ff\u3400-\u9fff]+", query)
-        if len(term) > 1
-    ))
-    asks_for_tests = any(term in {"test", "tests", "testing", "pytest", "テスト", "試験"} for term in terms)
-    results: list[dict[str, Any]] = []
-    for row in rows(project_name, selected):
-        if not row["is_text"]:
-            continue
-        path = row["path"]
-        path_lower = path.lower()
-        basename = Path(path).stem.lower()
-        category = row["category"]
-        symbols = json.loads(row["symbols_json"])
-        non_import_symbols = [s for s in symbols if str(s.get("kind", "")).lower() != "import"]
-        symbol_matches = [
-            (symbol, sum(term in str(symbol.get("name", "")).lower() for term in terms))
-            for symbol in non_import_symbols
-        ]
-        symbol, symbol_terms = max(symbol_matches, key=lambda item: item[1], default=({}, 0))
-        path_terms = sum(term in path_lower for term in terms)
-        exact_name_terms = sum(
-            term == basename or term == str(symbol.get("name", "")).lower()
-            for term in terms
-        )
-        text = _blob_text(row)
-        best_line, body_terms, heading_terms, import_only = 1, 0, 0, False
-        if text is not None:
-            for number, line in enumerate(text.splitlines(), 1):
-                lowered = line.lower()
-                matched = sum(term in lowered for term in terms)
-                heading = matched if re.match(r"^\s*(#{1,6}\s+|(?:class|def|async def)\s+)", line) else 0
-                is_import = bool(re.match(r"^\s*(?:from\s+\S+\s+import|import\s+\S+)", line))
-                candidate = (heading * 2 + matched, matched, -number)
-                current = (heading_terms * 2 + body_terms, body_terms, -best_line)
-                if candidate > current:
-                    best_line, body_terms, heading_terms, import_only = number, matched, heading, is_import
-        matched_terms = max(path_terms, symbol_terms, body_terms)
-        if matched_terms == 0:
-            continue
-        score = (
-            (
-                30 if exact_name_terms and (len(terms) <= 2 or matched_terms >= 2)
-                else 8 if exact_name_terms
-                else 0
-            )
-            + min(25, matched_terms * 5)
-            + min(18, symbol_terms * 6)
-            + min(16, heading_terms * 8)
-            + min(10, path_terms * 3)
-        )
-        reasons: list[str] = []
-        if exact_name_terms:
-            reasons.append("exact_name")
-        if matched_terms >= 2:
-            reasons.append("multi_term")
-        if category == "document" and re.search(r"(design|architecture|contract|spec|設計|仕様)", path_lower):
-            score += 30
-            reasons.append("official_design")
-        if category == "source" and "adapter" in path_lower:
-            score += 14
-            reasons.append("adapter_implementation")
-        if category == "test":
-            score += 7 if asks_for_tests else -8
-            reasons.append("corresponding_test" if asks_for_tests else "test_support")
-        if import_only:
-            score -= 20
-            reasons.append("import_only_penalty")
-        line = int(symbol.get("line", best_line)) if symbol_terms >= body_terms else best_line
-        end = int(symbol.get("end", line)) if symbol_terms >= body_terms else line
-        results.append({
-            "snapshot": selected, "path_id": row["path_id"], "path": path,
-            "line_start": line, "line_end": end,
-            "match": "symbol" if symbol_terms >= body_terms and symbol_terms else (
-                "heading" if heading_terms else "content"
-            ),
-            "score": max(1, score),
-            "relevance": round(min(1.0, max(0.01, score / 100)), 3),
-            "reason": reasons[0] if len(reasons) == 1 else reasons or ["term_match"],
-            "matched_terms": matched_terms,
-        })
-    return sorted(results, key=lambda r: (-r["score"], r["path"]))[:limit]
+    return search_many(
+        project_name,
+        {"query": query},
+        {"query": limit},
+        snapshot_id,
+        view=view,
+    )["query"]
 
 
 def inspect(
@@ -156,10 +251,11 @@ def inspect(
     snapshot_id: int | None = None,
     context: int = 3,
 ) -> dict[str, Any]:
-    selected = current_snapshot_id(project_name) if snapshot_id is None else int(snapshot_id)
+    view = SnapshotView.load(project_name, snapshot_id)
+    selected = view.snapshot_id
     if Path(relative_or_symbol).is_absolute() or ".." in Path(relative_or_symbol).parts:
         raise ValueError("inspect target must be a project-relative path or symbol")
-    indexed = rows(project_name, selected)
+    indexed = view.rows
     row = next(
         (
             candidate for candidate in indexed
@@ -173,7 +269,7 @@ def inspect(
                 "snapshot": selected, "path_id": row["path_id"], "path": row["path"],
                 "detail": "content unavailable for this classification",
             }
-        text = _blob_text(row)
+        text = _blob_text(row, view)
         if text is None:
             return {
                 "snapshot": selected, "path_id": row["path_id"], "path": row["path"],
@@ -192,11 +288,11 @@ def inspect(
             },
             "truncated": len(lines) > preview_end,
         }
-    hits = search(project_name, relative_or_symbol, 10, selected)
+    hits = search(project_name, relative_or_symbol, 10, selected, view=view)
     snippets = []
     for hit in hits:
         hit_row = next(candidate for candidate in indexed if candidate["path"] == hit["path"])
-        text = _blob_text(hit_row)
+        text = _blob_text(hit_row, view)
         if text is None:
             continue
         lines = text.splitlines()

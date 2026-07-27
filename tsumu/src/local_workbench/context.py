@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from . import __version__
 from .reports import _blob_text, redact_text, rows, search
+from .snapshot_view import SnapshotView
 from .store import connect, current_snapshot_id, project as project_row, record_run, snapshot_row
 
 PACK_SCHEMA_VERSION = "1.1"
@@ -175,11 +176,21 @@ def _contradiction(items: list[dict[str, Any]]) -> bool | str:
     return any(len(values) > 1 for values in comparable)
 
 
-def _stale_evidence(project: str, snapshot_id: int, items: list[dict[str, Any]]) -> bool:
+def _stale_evidence(
+    project: str,
+    snapshot_id: int,
+    items: list[dict[str, Any]],
+    *,
+    view: SnapshotView | None = None,
+) -> bool:
     if not items:
         return False
     root = Path(project_row(project)["root"]).resolve(strict=True)
-    indexed = {row["path_id"]: row for row in rows(project, snapshot_id)}
+    indexed = (
+        view.by_path_id
+        if view is not None
+        else {row["path_id"]: row for row in rows(project, snapshot_id)}
+    )
     for item in items:
         row = indexed.get(item["path_id"])
         if row is None or row["category"] in {"secret", "database", "raw"}:
@@ -252,17 +263,29 @@ def _validate_base_pack(
 
 
 def _candidate_evidence(
-    project: str, snapshot_id: int, question: str, limit: int
+    project: str,
+    snapshot_id: int,
+    question: str,
+    limit: int,
+    *,
+    view: SnapshotView | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    matches = search(project, question, max(limit * 3, 20), snapshot_id)
-    indexed = {row["path_id"]: row for row in rows(project, snapshot_id)}
+    snapshot_view = view or SnapshotView.load(project, snapshot_id)
+    matches = search(
+        project,
+        question,
+        max(limit * 3, 20),
+        snapshot_id,
+        view=snapshot_view,
+    )
+    indexed = snapshot_view.by_path_id
     evidence: list[dict[str, Any]] = []
     next_candidates: list[dict[str, Any]] = []
     candidate_bytes = 0
     candidates: list[dict[str, Any]] = []
     for match in matches:
         row = indexed[match["path_id"]]
-        text = _blob_text(row)
+        text = _blob_text(row, snapshot_view)
         if text is None:
             continue
         lines = text.splitlines()
@@ -374,6 +397,7 @@ def build_context_pack(
         current_snapshot_id(project) if snapshot_id is None else int(snapshot_id)
     )
     snapshot = snapshot_row(project, selected_snapshot)
+    view = SnapshotView.load(project, selected_snapshot)
     session_last_pack, session_ledger, session_digest = _session_state(session_id, project)
     auto_base = False
     if base_pack_id is None and session_last_pack is not None:
@@ -395,7 +419,9 @@ def build_context_pack(
             path = payload.get("paths", {}).get(item.get("path_ref"), {})
             if path.get("path_id"):
                 cached_items.append({**item, "path_id": path["path_id"]})
-        stale = _stale_evidence(project, selected_snapshot, cached_items)
+        stale = _stale_evidence(
+            project, selected_snapshot, cached_items, view=view
+        )
         payload["stale_snapshot"] = stale
         reasons, recommendation = _escalation(
             question,
@@ -415,14 +441,16 @@ def build_context_pack(
         return payload
 
     evidence, next_candidates, candidate_bytes = _candidate_evidence(
-        project, selected_snapshot, question, limit
+        project, selected_snapshot, question, limit, view=view
     )
     # Later serialization replaces path_id with path_ref in ``evidence``.
     # Keep an independent copy for the final live-state freshness check.
     quality_items = [dict(item) for item in evidence]
     coverage = _coverage(quality_items)
     contradiction = _contradiction(quality_items)
-    stale = _stale_evidence(project, selected_snapshot, quality_items)
+    stale = _stale_evidence(
+        project, selected_snapshot, quality_items, view=view
+    )
     escalation_reasons, budget_recommendation = _escalation(
         question, coverage, contradiction, stale
     )
@@ -473,10 +501,7 @@ def build_context_pack(
     paths = {
         f"p{index + 1}": {
             "path_id": item["path_id"],
-            "path": next(
-                row["path"] for row in rows(project, selected_snapshot)
-                if row["path_id"] == item["path_id"]
-            ),
+            "path": view.by_path_id[item["path_id"]]["path"],
         }
         for index, item in enumerate(evidence)
     }
@@ -584,7 +609,9 @@ def build_context_pack(
         else:
             raise ValueError("context pack budget is too small for the required envelope")
         encoded = _finalize(payload, estimator)
-    final_stale = stale or _stale_evidence(project, selected_snapshot, quality_items)
+    final_stale = stale or _stale_evidence(
+        project, selected_snapshot, quality_items, view=view
+    )
     if final_stale != payload["stale_snapshot"]:
         payload["stale_snapshot"] = final_stale
         escalation_reasons, budget_recommendation = _escalation(

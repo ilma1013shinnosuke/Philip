@@ -190,6 +190,46 @@ CREATE TABLE IF NOT EXISTS proof_bundles (
 );
 CREATE INDEX IF NOT EXISTS proof_bundles_project
   ON proof_bundles(project, snapshot_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS evidence_deliveries (
+  delivery_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name),
+  receiver_id TEXT NOT NULL,
+  proof_bundle_id TEXT NOT NULL REFERENCES proof_bundles(proof_bundle_id),
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+  profile TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('prepared','acknowledged','expired')),
+  input_digest TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  private_fragments_json TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS evidence_deliveries_receiver
+  ON evidence_deliveries(project, receiver_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS evidence_deliveries_prepared
+  ON evidence_deliveries(project,receiver_id,input_digest)
+  WHERE state='prepared';
+CREATE TABLE IF NOT EXISTS receiver_evidence (
+  project TEXT NOT NULL REFERENCES projects(name),
+  receiver_id TEXT NOT NULL,
+  fragment_id TEXT NOT NULL,
+  body_hash TEXT NOT NULL,
+  path_id TEXT NOT NULL,
+  evidence_class TEXT NOT NULL,
+  line_start INTEGER NOT NULL,
+  line_end INTEGER NOT NULL,
+  redacted_text TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  acknowledged_delivery_id TEXT NOT NULL
+    REFERENCES evidence_deliveries(delivery_id),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(project,receiver_id,fragment_id)
+);
+CREATE INDEX IF NOT EXISTS receiver_evidence_body
+  ON receiver_evidence(project,receiver_id,body_hash);
+CREATE INDEX IF NOT EXISTS receiver_evidence_location
+  ON receiver_evidence(project,receiver_id,path_id,evidence_class,line_start);
 """
 
 

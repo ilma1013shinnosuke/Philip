@@ -19,6 +19,9 @@ from .evidence import (
     get_proof_bundle, local_answer, proof_delta, proof_handoff, task_capsule,
 )
 from .delta import structural_delta, verification_delta
+from .delivery import (
+    acknowledge_delivery, delivery_status, prepare_task,
+)
 from .identity import product_identity
 from .analysis import affected, build_graph
 from .consistency import review_consistency
@@ -140,6 +143,30 @@ def parser() -> argparse.ArgumentParser:
         choices=("write", "delete", "git", "db", "external_api", "device"),
     )
     plan_action_p.add_argument("--target", dest="targets", action="append", required=True)
+    prepare_p = subs.add_parser("prepare")
+    prepare_p.add_argument("--project")
+    prepare_p.add_argument("--task", required=True)
+    prepare_p.add_argument("--receiver", required=True)
+    prepare_p.add_argument(
+        "--criterion", dest="criteria", action="append", default=[]
+    )
+    prepare_p.add_argument("--snapshot", type=int)
+    prepare_p.add_argument("--max-facts", type=int)
+    prepare_p.add_argument(
+        "--profile",
+        choices=("compact", "standard", "review"),
+        default="compact",
+    )
+    prepare_p.add_argument("--force-full", action="store_true")
+    delivery_p = subs.add_parser("delivery")
+    delivery_sub = delivery_p.add_subparsers(dest="action", required=True)
+    delivery_ack = delivery_sub.add_parser("acknowledge")
+    delivery_ack.add_argument("delivery_id")
+    delivery_ack.add_argument("--project")
+    delivery_ack.add_argument("--receiver", required=True)
+    delivery_status_p = delivery_sub.add_parser("status")
+    delivery_status_p.add_argument("--project")
+    delivery_status_p.add_argument("--receiver", required=True)
     facts_p = subs.add_parser("facts")
     facts_sub = facts_p.add_subparsers(dest="action", required=True)
     facts_build_p = facts_sub.add_parser("build")
@@ -355,6 +382,30 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         return envelope(
             command, action_plan(name, args.planned_action, args.targets), name
         )
+    if args.area == "prepare":
+        return envelope(
+            command,
+            prepare_task(
+                name,
+                args.task,
+                args.receiver,
+                criteria=args.criteria,
+                snapshot_id=args.snapshot,
+                max_facts=args.max_facts,
+                profile=args.profile,
+                force_full=args.force_full,
+            ),
+            name,
+        )
+    if args.area == "delivery":
+        data = (
+            acknowledge_delivery(
+                name, args.delivery_id, args.receiver
+            )
+            if args.action == "acknowledge"
+            else delivery_status(name, args.receiver)
+        )
+        return envelope(command, data, name)
     if args.area == "experiment":
         if args.action == "report":
             data = experiment_report(name, args.limit)

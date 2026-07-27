@@ -359,3 +359,66 @@ snapshot、coverage、stale、frontier review、未解決事項と、Bundle取�
 品質の原則は、同一性を証明できる場合だけ省略することである。false sufficient、
 stale見逃し、secret露出、別project混入、変更Fact抑止のいずれかがあれば、削減率に
 かかわらずリリースを停止する。
+
+## 14. v1.3 “Hermes”
+
+Hermesはv2の安定Evidence Protocolへ向けた互換的な中間層である。AI、Agent、
+エディタを実行せず、受取先が確認済みのEvidenceだけを再利用する。
+
+### 14.1 SnapshotViewと複合検索
+
+1つのlocal operationは、固定snapshotのmetadata、安全なcontent blob、path lookupを
+`SnapshotView`として一度だけ取得する。通常検索とcounter searchを1回のfile走査で
+採点し、Proof作成中にSQLite接続、BLOB decode、path map構築を繰り返さない。
+SnapshotViewはprocess内cacheであり、公開snapshotやDBを変更しない。
+
+### 14.2 Delivery Ledger
+
+prepared deliveryは`delivery_id`、project、opaque receiver ID、Proof Bundle、
+snapshot、profile、input digest、期限を持つ。Evidenceが受領済みと見なされるのは、
+receiverとdelivery IDが一致する明示acknowledgement後だけである。
+
+```text
+prepared + not acknowledged -> same full delivery
+acknowledged exact identity  -> reference
+acknowledged changed body    -> verified exact patch or full
+expired                      -> cannot seed receiver ledger
+receiver mismatch            -> reject
+base unavailable             -> force-full
+```
+
+PhilipはCodexの会話、Agent状態、model状態を保存しない。receiver ledgerに保存するのは
+redact済みEvidence、hash、path ID、行範囲、Evidence class、受領deliveryだけである。
+登録repositoryには書き込まない。
+
+### 14.3 Evidence Fragmentとexact patch
+
+Hermesのfragment identityはpath ID、Evidence class、redacted body hash、file content
+hashから作る。同じ本文でもfile envelopeが変わった場合は未変更referenceにしない。
+v2で依存関係付きsemantic fragmentが証明されるまでは、file hashを安全境界として残す。
+
+patchはline index、delete count、insert linesからなる可逆操作である。送信前にbaseへ
+適用してcurrent本文と完全一致すること、結果body hashが一致すること、patch JSONが
+full fragmentの60%未満であることをすべて確認する。1条件でも失敗すればfullを返す。
+
+品質summaryもcanonical JSON hashが一致し、base deliveryがacknowledgedの場合だけ
+参照化する。受取側がbaseを取得できない場合は`--force-full`でEvidenceと品質summaryを
+再配送できる。
+
+### 14.4 Profileと品質gate
+
+Evidence本文上限はcompact 800 bytes、standard 1600 bytes、review 4000 bytesである。
+Proofの`compression_relaxed`がtrue、またはEvidence展開中にsnapshotがstaleになった
+場合、effective profileをreviewへ上げる。staleを最終確認で検出した場合はcoverageを
+partial、quality gateをfailed、decision readinessをadditional evidence requiredへ
+安全側に変更する。
+
+### 14.5 互換性と非対象
+
+Hermes delivery schemaは2.2で、2.1、2.0、1.1、1.0との互換情報を返す。既存CLI、
+Proof Bundle 2.1、Context Pack 1.1、既存DB tableを削除・改名しない。追加tableは
+派生local stateであり、v1.1へrollbackしても参照されない。
+
+v1.3ではMCP、VS Code拡張、Cursor固有連携、メニューバーアプリ、複数repository
+workspace、AI model起動を実装しない。これらはHermesの測定結果と安全性を確認した後の
+別releaseで扱う。

@@ -27,9 +27,11 @@ def record_experiment(project: str, values: dict[str, Any]) -> dict[str, Any]:
     record["experiment_id"] = record["experiment_id"] or uuid.uuid4().hex
     if record["route"] not in {
         "without_tsumu", "tsumu_v03", "tsumu_v04", "philip_v1",
+        "philip_v13",
     }:
         raise ValueError(
-            "route must be without_tsumu, tsumu_v03, tsumu_v04, or philip_v1"
+            "route must be without_tsumu, tsumu_v03, tsumu_v04, "
+            "philip_v1, or philip_v13"
         )
     if record["cold_or_warm"] not in {"cold", "warm", "unknown"}:
         raise ValueError("cold_or_warm must be cold, warm, or unknown")
@@ -102,6 +104,11 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
                FROM session_evidence WHERE project=?""",
             (project,),
         ).fetchone()
+        deliveries = db.execute(
+            """SELECT state,payload_json FROM evidence_deliveries
+               WHERE project=? ORDER BY created_at DESC LIMIT ?""",
+            (project, bounded),
+        ).fetchall()
     snapshot_metrics = [json.loads(row["metrics_json"] or "{}") for row in snapshots]
     files_scanned = sum(item.get("files_scanned", 0) for item in snapshot_metrics)
     cache_hits = sum(item.get("cache_hits", 0) for item in snapshot_metrics)
@@ -150,6 +157,29 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
         round(1 - transmitted_bytes / candidate_bytes, 4)
         if candidate_bytes else None
     )
+    delivery_payloads = [
+        json.loads(row["payload_json"] or "{}") for row in deliveries
+    ]
+    delivery_states: dict[str, int] = {}
+    for row in deliveries:
+        delivery_states[row["state"]] = (
+            delivery_states.get(row["state"], 0) + 1
+        )
+    delivery_full_bytes = sum(
+        int(payload.get("metrics", {}).get("full_bytes", 0))
+        for payload in delivery_payloads
+    )
+    delivery_transmitted_bytes = sum(
+        int(payload.get("metrics", {}).get("transmitted_bytes", 0))
+        for payload in delivery_payloads
+    )
+    delivery_counts = {
+        kind: sum(
+            int(payload.get("metrics", {}).get(f"{kind}_fragment_count", 0))
+            for payload in delivery_payloads
+        )
+        for kind in ("full", "patch", "reference")
+    }
     return {
         "project": project,
         "snapshots_measured": len(snapshots),
@@ -188,6 +218,22 @@ def metrics_report(project: str, limit: int = 100) -> dict[str, Any]:
         },
         "task_states": task_states,
         "task_retries": retries,
+        "hermes_delivery": {
+            "delivery_count": len(deliveries),
+            "states": delivery_states,
+            "full_bytes": delivery_full_bytes,
+            "transmitted_bytes": delivery_transmitted_bytes,
+            "suppressed_bytes": max(
+                0, delivery_full_bytes - delivery_transmitted_bytes
+            ),
+            "reduction_rate": (
+                round(
+                    1 - delivery_transmitted_bytes / delivery_full_bytes, 4
+                )
+                if delivery_full_bytes else None
+            ),
+            "fragment_counts": delivery_counts,
+        },
         "snapshot_duration_ms": {
             "total": sum(durations),
             "average": round(sum(durations) / len(durations), 2) if durations else 0,

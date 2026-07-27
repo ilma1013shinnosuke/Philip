@@ -16,6 +16,11 @@ v1.1では、同じProof Bundleの根拠をAIやエディタへ繰り返し送�
 保守的なDelta Bundle、Fact単位のbounded expansion、短いhandoffを追加しました。
 AIやエディタをPhilipから起動せず、共通JSONをどの受取先でも利用できます。
 
+v1.3 “Hermes”では、v1.2相当の内部最適化を統合し、1つのimmutable snapshotを
+検索・反証探索・Evidence展開で共有します。受取先が確認済みのredacted Evidenceだけを
+参照化し、変更本文はローカルで完全復元とhash一致を確認できた場合だけexact patchで
+配送します。`prepare`は索引、Proof、品質gate、配送形式の選択を1コマンドへまとめます。
+
 ## セットアップ
 
 ```bash
@@ -70,6 +75,43 @@ full Bundleを使います。`proof expand`は選択済みFactだけを、秘密
 16KBで返します。`proof handoff`はBundle取得前に判断しないこと、snapshot、coverage、
 stale、frontier review、未解決事項を短く伝えます。
 
+### v1.3 “Hermes”
+
+`prepare`はrepositoryをread-onlyで索引し、Task Contract、通常根拠、反証、影響範囲、
+stale、品質gateを確認してから、受取先に必要なEvidenceだけを返します。
+
+```bash
+philip prepare --project homecore \
+  --task "Adapter timeoutを検証" \
+  --receiver codex-task-123 --profile compact --json
+
+philip delivery acknowledge <delivery-id> \
+  --project homecore --receiver codex-task-123 --json
+
+philip delivery status \
+  --project homecore --receiver codex-task-123 --json
+```
+
+`receiver`は会話内容ではなく、受取先を区別する任意のopaque IDです。初回または未受領の
+Evidenceはfullで返し、受領確認後だけreferenceまたはexact patchを使います。
+acknowledgement前に同じ依頼を繰り返した場合は、Evidenceを抑止せず同じprepared
+deliveryを返します。prepared deliveryの既定期限は24時間です。
+
+`compact`、`standard`、`review`はEvidence本文の上限を切り替えます。設計、
+security、stale、根拠不足などの品質優先条件では、指定にかかわらず`review`へ
+拡張します。受取側がbaseを失った場合は、安全側に次を使います。
+
+```bash
+philip prepare --project homecore \
+  --task "Adapter timeoutを検証" \
+  --receiver codex-task-123 --force-full --json
+```
+
+exact patchは行操作、base fragment ID、結果hashを持ちます。Philipは送信前に
+ローカルで完全復元し、結果hashが一致し、かつfull本文より十分小さい場合だけ採用します。
+同じ本文でもfile content hashが変わった場合は、未変更referenceとして扱いません。
+Evidenceと品質判定の同一性を証明できない場合はfullへ戻ります。
+
 ## 主な操作
 
 ```bash
@@ -85,6 +127,8 @@ tsumu storage report --project homecore --json
 tsumu metrics report --project homecore --json
 tsumu route recommend --project homecore --task "Adapter設計レビュー" --json
 tsumu plan action --project homecore --kind write --target src/adapter.py --json
+philip prepare --project homecore --task "Adapter timeoutを検証" \
+  --receiver codex-task-123 --json
 philip facts build --project homecore --json
 philip proof build --project homecore \
   --task "Adapter timeout設計をテストで検証" \
@@ -269,6 +313,8 @@ tsumu recipe save adapter-check --project homecore \
 ```
 
 設計と安全モデルは [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
+v1.3 “Hermes”への更新は
+[docs/UPGRADE_V13.md](docs/UPGRADE_V13.md)を参照してください。
 v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。
 利用中のv0.2から安全に切り替える手順は
 [docs/UPGRADE_V03.md](docs/UPGRADE_V03.md)を参照してください。

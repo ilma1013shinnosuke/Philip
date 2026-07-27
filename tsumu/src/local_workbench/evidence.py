@@ -13,8 +13,9 @@ from typing import Any
 
 from .analysis import affected
 from .context import _stale_evidence
-from .reports import _blob_text, redact_text, rows, search
+from .reports import _blob_text, redact_text, rows, search, search_many
 from .risk import classify_task_risk
+from .snapshot_view import SnapshotView
 from .store import connect, current_snapshot_id, record_run, snapshot_row
 
 SCHEMA_VERSION = "2.1"
@@ -199,9 +200,11 @@ def compile_facts(
 
 
 def _match_to_fact(
-    project: str, snapshot_id: int, match: dict[str, Any], evidence_class: str
+    snapshot_id: int,
+    match: dict[str, Any],
+    evidence_class: str,
+    indexed: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    indexed = {row["path_id"]: row for row in rows(project, snapshot_id)}
     row = indexed[match["path_id"]]
     item = {
         "path_id": row["path_id"],
@@ -249,16 +252,27 @@ def build_proof_bundle(
     if not 3 <= max_facts <= 50:
         raise ValueError("max facts must be between 3 and 50")
     selected = current_snapshot_id(project) if snapshot_id is None else int(snapshot_id)
-    indexed = {row["path_id"]: row for row in rows(project, selected)}
-    normal = search(project, " ".join([task, *criteria]), max_facts * 3, selected)
-    counter = search(project, _counter_query(task), max_facts, selected)
+    view = SnapshotView.load(project, selected)
+    indexed = view.by_path_id
+    matches = search_many(
+        project,
+        {
+            "normal": " ".join([task, *criteria]),
+            "counter": _counter_query(task),
+        },
+        {"normal": max_facts * 3, "counter": max_facts},
+        selected,
+        view=view,
+    )
+    normal = matches["normal"]
+    counter = matches["counter"]
     facts: list[dict[str, Any]] = []
     seen: set[tuple[str, int, int]] = set()
     candidates: list[dict[str, Any]] = []
     for match in normal:
         row = indexed[match["path_id"]]
         evidence_class = _evidence_class(row["category"], row["path"])
-        fact = _match_to_fact(project, selected, match, evidence_class)
+        fact = _match_to_fact(selected, match, evidence_class, indexed)
         key = (fact["path_id"], fact["line_start"], fact["line_end"])
         if key not in seen:
             seen.add(key)
@@ -287,7 +301,7 @@ def build_proof_bundle(
     )
     for match in counter:
         row = indexed[match["path_id"]]
-        text = _blob_text(row)
+        text = _blob_text(row, view)
         if text is None:
             continue
         lines = text.splitlines()
@@ -297,7 +311,7 @@ def build_proof_bundle(
         if not negative.search(excerpt):
             continue
         fact = _match_to_fact(
-            project, selected, match, "counter_evidence"
+            selected, match, "counter_evidence", indexed
         )
         counter_facts.append(fact)
         counter_candidates.append({
@@ -325,7 +339,7 @@ def build_proof_bundle(
         required.add("test")
     required.add("counter_evidence")
     missing = sorted(kind for kind in required if coverage[kind] == "missing")
-    stale = _stale_evidence(project, selected, facts)
+    stale = _stale_evidence(project, selected, facts, view=view)
     risk_reasons = risk_classification["reasons"]
     structural_quality = (
         "sufficient" if not missing and not stale
@@ -520,7 +534,13 @@ def build_proof_bundle(
 
 
 def get_evidence(
-    project: str, fact_id: str, snapshot_id: int, *, max_bytes: int = 4000
+    project: str,
+    fact_id: str,
+    snapshot_id: int,
+    *,
+    max_bytes: int = 4000,
+    view: SnapshotView | None = None,
+    check_stale: bool = True,
 ) -> dict[str, Any]:
     if not 256 <= int(max_bytes) <= 16_000:
         raise ValueError("evidence max bytes must be between 256 and 16000")
@@ -534,13 +554,11 @@ def get_evidence(
         ).fetchone()
     if handle is None:
         raise ValueError(f"unknown fact id for snapshot {snapshot_id}: {fact_id}")
-    row = next(
-        item for item in rows(project, snapshot_id)
-        if item["path_id"] == handle["path_id"]
-    )
+    snapshot_view = view or SnapshotView.load(project, snapshot_id)
+    row = snapshot_view.by_path_id[handle["path_id"]]
     if row["category"] not in SAFE_CATEGORIES:
         raise ValueError("evidence content is unavailable for this classification")
-    text = _blob_text(row)
+    text = _blob_text(row, snapshot_view)
     if text is None:
         raise ValueError("snapshot evidence content is unavailable")
     lines = text.splitlines()
@@ -562,8 +580,11 @@ def get_evidence(
         "text": _truncate_utf8(
             redact_text("\n".join(lines[lo - 1:hi])), int(max_bytes)
         ),
-        "stale_snapshot": _stale_evidence(
-            project, snapshot_id, [candidate]
+        "stale_snapshot": (
+            _stale_evidence(
+                project, snapshot_id, [candidate], view=snapshot_view
+            )
+            if check_stale else None
         ),
     }
 
