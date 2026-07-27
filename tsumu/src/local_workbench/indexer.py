@@ -9,9 +9,11 @@ import re
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable
 
+from .resources import index_worker_plan
 from .store import connect, record_run
 
 SKIP_DIRS = {
@@ -258,6 +260,99 @@ def _base_rows(db: Any, snapshot_id: int | None) -> dict[str, Any]:
     }
 
 
+def _file_candidate(
+    rel: str,
+    path: Path,
+    initial: os.stat_result,
+    category: str,
+    old: dict[str, Any] | None,
+) -> dict[str, Any]:
+    metadata_unchanged = bool(
+        old
+        and old["size"] == initial.st_size
+        and old["mtime_ns"] == initial.st_mtime_ns
+        and old["category"] == category
+    )
+    return {
+        "rel": rel,
+        "path": path,
+        "initial": initial,
+        "category": category,
+        "old": old,
+        "metadata_unchanged": metadata_unchanged,
+        "protected": category in {"secret", "database", "raw"},
+    }
+
+
+def _process_candidate(
+    root: Path,
+    project_name: str,
+    candidate: dict[str, Any],
+) -> dict[str, Any] | None:
+    rel = candidate["rel"]
+    path = candidate["path"]
+    initial = candidate["initial"]
+    category = candidate["category"]
+    old = candidate["old"]
+    metadata_unchanged = candidate["metadata_unchanged"]
+    protected = candidate["protected"]
+    is_text_candidate = path.suffix.lower() in TEXT_EXT and not protected
+    content: bytes | None = None
+    reused = False
+    if protected:
+        stat, sha, content_read = initial, "CONTENT_NOT_READ", 0
+        symbols_json = findings_json = "[]"
+        reused = metadata_unchanged
+    elif metadata_unchanged:
+        stat, sha = initial, old["sha256"]
+        content_read = int(old["content_read"])
+        symbols_json = old["symbols_json"]
+        findings_json = old["findings_json"]
+        reused = True
+    else:
+        try:
+            stat, sha, content = _read_stable(
+                root, rel, is_text_candidate
+            )
+        except OSError:
+            return None
+        content_read = int(content is not None)
+        if old and old["sha256"] == sha:
+            symbols_json = old["symbols_json"]
+            findings_json = old["findings_json"]
+            reused = True
+        else:
+            symbols, file_findings = _analyze(
+                content, path.suffix.lower()
+            )
+            symbols_json = json.dumps(symbols, separators=(",", ":"))
+            findings_json = json.dumps(
+                file_findings, separators=(",", ":")
+            )
+    blob_sha = (
+        sha
+        if content is not None
+        else old["blob_sha256"] if metadata_unchanged else None
+    )
+    return {
+        "rel": rel,
+        "stat": stat,
+        "sha": sha,
+        "category": category,
+        "is_text": int(is_text_candidate and content_read),
+        "content_read": content_read,
+        "blob_sha": blob_sha,
+        "symbols_json": symbols_json,
+        "findings_json": findings_json,
+        "content": content,
+        "metadata_unchanged": metadata_unchanged,
+        "old_exists": old is not None,
+        "reused": reused,
+        "hashed": not protected and not metadata_unchanged,
+        "path_id": _path_id(project_name, rel),
+    }
+
+
 def index(project_name: str, root: Path) -> dict[str, Any]:
     started = time.perf_counter()
     build_id = uuid.uuid4().hex
@@ -283,47 +378,76 @@ def index(project_name: str, root: Path) -> dict[str, Any]:
     blob_rows: dict[str, bytes] = {}
     seen: set[str] = set()
     try:
+        discovery_started = time.perf_counter()
+        candidates: list[dict[str, Any]] = []
         for rel, path in _iter_files(root):
             try:
                 initial = path.stat()
             except OSError:
                 continue
             category = _category(rel, path)
-            protected = category in {"secret", "database", "raw"}
-            is_text_candidate = path.suffix.lower() in TEXT_EXT and not protected
             old = previous.get(rel)
-            metadata_unchanged = bool(
-                old and old["size"] == initial.st_size and old["mtime_ns"] == initial.st_mtime_ns
-                and old["category"] == category
+            candidates.append(
+                _file_candidate(
+                    rel,
+                    path,
+                    initial,
+                    category,
+                    dict(old) if old is not None else None,
+                )
             )
-            content: bytes | None = None
-            if protected:
-                stat, sha, content_read = initial, "CONTENT_NOT_READ", 0
-                symbols_json = findings_json = "[]"
-                if metadata_unchanged:
-                    reused += 1
-                    unchanged_bytes += initial.st_size
-            elif metadata_unchanged:
-                stat, sha = initial, old["sha256"]
-                content_read = int(old["content_read"])
-                symbols_json, findings_json = old["symbols_json"], old["findings_json"]
-                reused += 1
-                unchanged_bytes += initial.st_size
+        discovery_ms = round(
+            (time.perf_counter() - discovery_started) * 1000, 2
+        )
+        expensive = [
+            candidate
+            for candidate in candidates
+            if not candidate["protected"]
+            and not candidate["metadata_unchanged"]
+        ]
+        expensive_bytes = sum(
+            candidate["initial"].st_size for candidate in expensive
+        )
+        worker_plan = index_worker_plan(
+            len(expensive),
+            expensive_bytes,
+        )
+        analysis_started = time.perf_counter()
+        processed_expensive: dict[str, dict[str, Any] | None] = {}
+        if worker_plan["workers"] > 1:
+            with ThreadPoolExecutor(
+                max_workers=worker_plan["workers"],
+                thread_name_prefix="philip-index",
+            ) as pool:
+                results = pool.map(
+                    lambda item: _process_candidate(
+                        root, project_name, item
+                    ),
+                    expensive,
+                )
+                processed_expensive = {
+                    candidate["rel"]: result
+                    for candidate, result in zip(expensive, results)
+                }
+        for candidate in candidates:
+            if candidate["rel"] in processed_expensive:
+                result = processed_expensive[candidate["rel"]]
             else:
-                try:
-                    stat, sha, content = _read_stable(root, rel, is_text_candidate)
-                except OSError:
-                    continue
+                result = _process_candidate(
+                    root, project_name, candidate
+                )
+            if result is None:
+                continue
+            rel = result["rel"]
+            stat = result["stat"]
+            category = result["category"]
+            metadata_unchanged = result["metadata_unchanged"]
+            content = result["content"]
+            if result["reused"]:
+                reused += 1
+                unchanged_bytes += stat.st_size
+            if result["hashed"]:
                 hashed += 1
-                content_read = int(content is not None)
-                if old and old["sha256"] == sha:
-                    symbols_json, findings_json = old["symbols_json"], old["findings_json"]
-                    reused += 1
-                    unchanged_bytes += stat.st_size
-                else:
-                    symbols, file_findings = _analyze(content, path.suffix.lower())
-                    symbols_json = json.dumps(symbols, separators=(",", ":"))
-                    findings_json = json.dumps(file_findings, separators=(",", ":"))
             seen.add(rel)
             scanned += 1
             total_bytes += stat.st_size
@@ -334,15 +458,21 @@ def index(project_name: str, root: Path) -> dict[str, Any]:
                 large_bytes += stat.st_size
                 large.append({"path": rel, "bytes": stat.st_size, "category": category})
             if not metadata_unchanged:
-                changes["modified" if old else "added"].append(rel)
-            blob_sha = sha if content is not None else (old["blob_sha256"] if metadata_unchanged else None)
+                changes[
+                    "modified" if result["old_exists"] else "added"
+                ].append(rel)
             if content is not None:
-                blob_rows.setdefault(sha, content)
+                blob_rows.setdefault(result["sha"], content)
             staged_rows.append((
-                snapshot_id, _path_id(project_name, rel), rel, stat.st_size, stat.st_mtime_ns,
-                sha, category, int(is_text_candidate and content_read), content_read, blob_sha,
-                symbols_json, findings_json,
+                snapshot_id, result["path_id"], rel, stat.st_size,
+                stat.st_mtime_ns, result["sha"], category,
+                result["is_text"], result["content_read"],
+                result["blob_sha"], result["symbols_json"],
+                result["findings_json"],
             ))
+        analysis_ms = round(
+            (time.perf_counter() - analysis_started) * 1000, 2
+        )
         for rel in sorted(set(previous) - seen):
             changes["deleted"].append(rel)
 
@@ -362,6 +492,22 @@ def index(project_name: str, root: Path) -> dict[str, Any]:
             "bytes_total": total_bytes, "bytes_reused": unchanged_bytes,
             "estimated_tokens_saved": unchanged_bytes // 4, "duration_ms": duration_ms,
             "snapshot_reused": False, "publication_avoided": 0,
+            "discovery_ms": discovery_ms, "analysis_ms": analysis_ms,
+            "index_workers": worker_plan["workers"],
+            "index_mode": worker_plan["mode"],
+            "index_worker_reason": worker_plan["reason"],
+            "index_resource_reason": worker_plan.get(
+                "resource_reason", "unknown"
+            ),
+            "index_changed_files": worker_plan.get(
+                "changed_files", len(expensive)
+            ),
+            "index_changed_bytes": worker_plan.get(
+                "changed_bytes", expensive_bytes
+            ),
+            "parallelized_files": (
+                len(expensive) if worker_plan["workers"] > 1 else 0
+            ),
         }
         with connect() as db:
             db.executemany(

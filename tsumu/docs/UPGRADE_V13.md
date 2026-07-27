@@ -22,6 +22,10 @@ python3 -m venv /temporary/path/philip-check
 `scripts/smoke_installed_wheel.py --bin-dir <venv>/bin`を実行し、両入口、全module、
 `project status`、`proof build`、`prepare`、acknowledgement、秘密非表示を検証します。
 
+Hermesは索引時に空きCPUを自動評価します。AC接続の10 logical CPUでは最大6 workerを
+候補にしますが、小さいrepositoryやwarm cacheは直列のままです。大容量変更だけを
+並列読込し、SQLite公開は直列化されるため、移行時に設定値を変更する必要はありません。
+
 ## 初回delivery
 
 ```bash

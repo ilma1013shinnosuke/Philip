@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -117,6 +118,61 @@ class ImmutableSnapshotTests(unittest.TestCase):
         current = current_snapshot_id("demo")
         self.assertNotEqual(current, first)
         self.assertIn("value = 2", inspect("demo", "a.py", current)["preview"]["text"])
+
+    def test_parallel_index_is_deterministic_and_uses_multiple_workers(self):
+        for number in range(40):
+            (self.repo / f"module_{number:02d}.py").write_text(
+                f"def value_{number}():\n    return {number}\n",
+                encoding="utf-8",
+            )
+        threads: set[str] = set()
+        lock = threading.Lock()
+        original = indexer_module._process_candidate
+
+        def observed(root, project_name, candidate):
+            with lock:
+                threads.add(threading.current_thread().name)
+            time.sleep(0.002)
+            return original(root, project_name, candidate)
+
+        serial_plan = {
+            "workers": 1, "mode": "serial", "reason": "test",
+        }
+        parallel_plan = {
+            "workers": 4, "mode": "parallel", "reason": "test",
+        }
+        with patch(
+            "local_workbench.indexer.index_worker_plan",
+            return_value=serial_plan,
+        ):
+            serial = index("demo", self.repo)
+        for path in self.repo.glob("module_*.py"):
+            stat = path.stat()
+            os.utime(
+                path,
+                ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000),
+            )
+        with patch(
+            "local_workbench.indexer.index_worker_plan",
+            return_value=parallel_plan,
+        ), patch(
+            "local_workbench.indexer._process_candidate",
+            side_effect=observed,
+        ):
+            parallel = index("demo", self.repo)
+
+        self.assertEqual(serial["manifest_hash"], parallel["manifest_hash"])
+        self.assertEqual(parallel["metrics"]["index_workers"], 4)
+        self.assertEqual(parallel["metrics"]["parallelized_files"], 40)
+        self.assertGreater(len(threads), 1)
+
+    def test_small_warm_index_stays_serial(self):
+        (self.repo / "small.py").write_text("value = 1\n", encoding="utf-8")
+        first = index("demo", self.repo)
+        second = index("demo", self.repo)
+        self.assertEqual(first["metrics"]["index_mode"], "serial")
+        self.assertEqual(second["metrics"]["index_mode"], "serial")
+        self.assertEqual(second["metrics"]["parallelized_files"], 0)
 
 
 if __name__ == "__main__":

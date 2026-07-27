@@ -112,6 +112,16 @@ exact patchは行操作、base fragment ID、結果hashを持ちます。Philip�
 同じ本文でもfile content hashが変わった場合は、未変更referenceとして扱いません。
 Evidenceと品質判定の同一性を証明できない場合はfullへ戻ります。
 
+Hermesの索引はMacのCPU数、system load、電源状態、変更量を確認します。小さい
+repositoryやwarm cacheはworker起動費を避けて直列処理し、64MB以上かつ平均256KB
+以上の変更だけ最大6 workerで読込とSHA-256計算を並列化します。秘密、DB、Rawは
+並列workerにも読み込ませず、SQLiteへのstagingとatomic publishは常に1本です。
+現在の判断は次で確認できます。
+
+```bash
+philip resources status --json
+```
+
 ## 主な操作
 
 ```bash

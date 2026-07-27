@@ -372,6 +372,13 @@ Hermesはv2の安定Evidence Protocolへ向けた互換的な中間層である�
 採点し、Proof作成中にSQLite接続、BLOB decode、path map構築を繰り返さない。
 SnapshotViewはprocess内cacheであり、公開snapshotやDBを変更しない。
 
+初回索引は、変更候補を列挙・分類してからworkloadとMacの空き資源を評価する。
+小規模処理は直列のままとし、64MB以上かつ平均file sizeが256KB以上の場合だけ、
+AC接続かつ低負荷なら最大6 threadで安定読込とSHA-256計算を行う。battery運用、
+高負荷では1〜3 workerへ縮退する。秘密、DB、Rawのcontentはworkerへ渡さず、
+SQLite staging、manifest生成、single-flight判定、atomic publishは直列である。
+結果にはworker数、選定理由、列挙時間、解析時間をmetricsとして残す。
+
 ### 14.2 Delivery Ledger
 
 prepared deliveryは`delivery_id`、project、opaque receiver ID、Proof Bundle、
