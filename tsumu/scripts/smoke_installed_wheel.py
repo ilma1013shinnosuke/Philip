@@ -117,10 +117,25 @@ def main() -> int:
             ],
             environment,
         ))
+        savings = json.loads(_run(
+            philip,
+            [
+                "savings", "report", "--project", "smoke",
+                "--summary", "--json",
+            ],
+            environment,
+        ))
+        cycle = json.loads(_run(
+            philip,
+            ["savings", "cycle", "status", "--json"],
+            environment,
+        ))
         outputs.extend([
             json.dumps(proof, ensure_ascii=False),
             json.dumps(prepared, ensure_ascii=False),
             json.dumps(acknowledged, ensure_ascii=False),
+            json.dumps(savings, ensure_ascii=False),
+            json.dumps(cycle, ensure_ascii=False),
             _run(
                 tsumu,
                 ["project", "status", "--project", "smoke", "--json"],
@@ -136,6 +151,10 @@ def main() -> int:
             "proof_bundle_id": proof["data"]["proof_bundle_id"],
             "delivery_id": delivery_id,
             "delivery_acknowledged": acknowledged["data"]["state"] == "acknowledged",
+            "savings_confirmed":
+                savings["data"]["summary"]["confirmed_delivery_count"] == 1,
+            "cycle_status_available":
+                cycle["data"]["schema_version"] == "1.0",
             "secret_value_returned": False,
             "compatibility_entrypoint": "tsumu",
         }, separators=(",", ":")))

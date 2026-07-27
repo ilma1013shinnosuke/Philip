@@ -13,6 +13,11 @@ from .backtest import run_sma_crossover
 from .indexer import index
 from .logs import summarize_log
 from .metrics import experiment_report, metrics_report, record_experiment
+from .savings import (
+    acknowledge_notification, configure_cycle, cycle_status,
+    finish_measurement, install_notification_schedule,
+    notification_check, record_investment, savings_report,
+)
 from .advisory import action_plan, route_recommend
 from .evidence import (
     build_proof_bundle, compile_facts, expand_evidence, get_evidence,
@@ -121,6 +126,54 @@ def parser() -> argparse.ArgumentParser:
     metrics_report_p = metrics_sub.add_parser("report")
     metrics_report_p.add_argument("--project")
     metrics_report_p.add_argument("--limit", type=int, default=100)
+    savings_p = subs.add_parser("savings")
+    savings_sub = savings_p.add_subparsers(dest="action", required=True)
+    savings_report_p = savings_sub.add_parser("report")
+    savings_report_p.add_argument("--project")
+    savings_report_p.add_argument("--since")
+    savings_report_p.add_argument("--until")
+    savings_report_p.add_argument("--recent-days", type=int, default=30)
+    savings_report_p.add_argument("--task-class")
+    savings_report_p.add_argument("--receiver")
+    savings_report_p.add_argument("--route")
+    savings_report_p.add_argument("--summary", action="store_true")
+    savings_report_p.add_argument("--all-projects", action="store_true")
+    savings_finish_p = savings_sub.add_parser("finish")
+    savings_finish_p.add_argument("measurement_id")
+    savings_finish_p.add_argument("--project")
+    savings_finish_p.add_argument("--data-json", default="{}")
+    savings_investment_p = savings_sub.add_parser("investment")
+    savings_investment_p.add_argument("--project")
+    savings_investment_p.add_argument("--data-json", required=True)
+    savings_cycle_p = savings_sub.add_parser("cycle")
+    savings_cycle_sub = savings_cycle_p.add_subparsers(
+        dest="cycle_action", required=True
+    )
+    savings_cycle_status = savings_cycle_sub.add_parser("status")
+    savings_cycle_status.add_argument("--version")
+    savings_cycle_configure = savings_cycle_sub.add_parser("configure")
+    savings_cycle_configure.add_argument("--version", required=True)
+    savings_cycle_configure.add_argument("--codename", required=True)
+    savings_cycle_configure.add_argument("--development-tokens", type=int)
+    savings_cycle_configure.add_argument("--development-seconds", type=float)
+    savings_cycle_configure.add_argument(
+        "--token-multiplier", type=float, default=2.0
+    )
+    savings_cycle_configure.add_argument(
+        "--time-multiplier", type=float, default=2.0
+    )
+    savings_notify_p = savings_sub.add_parser("notify")
+    savings_notify_sub = savings_notify_p.add_subparsers(
+        dest="notify_action", required=True
+    )
+    savings_notify_check = savings_notify_sub.add_parser("check")
+    savings_notify_check.add_argument("--dry-run", action="store_true")
+    savings_notify_ack = savings_notify_sub.add_parser("acknowledge")
+    savings_notify_ack.add_argument("--version")
+    savings_notify_install = savings_notify_sub.add_parser("install")
+    savings_notify_install.add_argument(
+        "--interval-hours", type=int, default=3
+    )
     experiment_p = subs.add_parser("experiment")
     experiment_sub = experiment_p.add_subparsers(dest="action", required=True)
     experiment_record_p = experiment_sub.add_parser("record")
@@ -369,6 +422,43 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             coordinator.close()
     if args.area == "resources":
         return envelope(command, resource_snapshot())
+    if args.area == "savings":
+        if args.action == "report" and args.all_projects:
+            data = savings_report(
+                None,
+                since=args.since,
+                until=args.until,
+                recent_days=args.recent_days,
+                task_class=args.task_class,
+                receiver_id=args.receiver,
+                route=args.route,
+                summary_only=args.summary,
+            )
+            return envelope(command, data)
+        if args.action == "cycle":
+            data = (
+                cycle_status(version=args.version)
+                if args.cycle_action == "status"
+                else configure_cycle(
+                    version=args.version,
+                    codename=args.codename,
+                    development_tokens=args.development_tokens,
+                    development_seconds=args.development_seconds,
+                    token_multiplier=args.token_multiplier,
+                    time_multiplier=args.time_multiplier,
+                )
+            )
+            return envelope(command, data)
+        if args.action == "notify":
+            if args.notify_action == "check":
+                data = notification_check(notify=not args.dry_run)
+            elif args.notify_action == "acknowledge":
+                data = acknowledge_notification(version=args.version)
+            else:
+                data = install_notification_schedule(
+                    interval_hours=args.interval_hours
+                )
+            return envelope(command, data)
     row = project(getattr(args, "project", None))
     name, root = row["name"], Path(row["root"])
     if args.area == "project":
@@ -405,6 +495,31 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             if args.action == "acknowledge"
             else delivery_status(name, args.receiver)
         )
+        return envelope(command, data, name)
+    if args.area == "savings":
+        if args.action == "report":
+            data = savings_report(
+                name,
+                since=args.since,
+                until=args.until,
+                recent_days=args.recent_days,
+                task_class=args.task_class,
+                receiver_id=args.receiver,
+                route=args.route,
+                summary_only=args.summary,
+            )
+        elif args.action in {"finish", "investment"}:
+            try:
+                values = json.loads(args.data_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError("--data-json must be valid JSON") from exc
+            data = (
+                finish_measurement(name, args.measurement_id, values)
+                if args.action == "finish"
+                else record_investment(name, values)
+            )
+        else:
+            raise ValueError("global savings command must not use a project")
         return envelope(command, data, name)
     if args.area == "experiment":
         if args.action == "report":

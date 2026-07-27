@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, duration_ms INTEGER NOT NULL,
   summary_json TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS runs_kind_project_started
+  ON runs(kind,project,started_at);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -230,6 +232,54 @@ CREATE INDEX IF NOT EXISTS receiver_evidence_body
   ON receiver_evidence(project,receiver_id,body_hash);
 CREATE INDEX IF NOT EXISTS receiver_evidence_location
   ON receiver_evidence(project,receiver_id,path_id,evidence_class,line_start);
+CREATE TABLE IF NOT EXISTS savings_measurements (
+  measurement_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL REFERENCES projects(name),
+  source_kind TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  delivery_id TEXT REFERENCES evidence_deliveries(delivery_id),
+  receiver_id TEXT,
+  route TEXT NOT NULL,
+  task_class TEXT NOT NULL,
+  task_digest TEXT,
+  state TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  closed_at TEXT,
+  expires_at TEXT,
+  hard_measured_json TEXT NOT NULL DEFAULT '{}',
+  estimated_json TEXT NOT NULL DEFAULT '{}',
+  provenance_json TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(project,source_kind,source_id)
+);
+CREATE INDEX IF NOT EXISTS savings_measurements_project
+  ON savings_measurements(project,started_at DESC);
+CREATE INDEX IF NOT EXISTS savings_measurements_dimensions
+  ON savings_measurements(project,task_class,receiver_id,route);
+CREATE TABLE IF NOT EXISTS savings_investments (
+  project TEXT PRIMARY KEY REFERENCES projects(name),
+  development_hours REAL,
+  development_cost REAL,
+  currency TEXT,
+  labor_value_per_hour REAL,
+  source TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS improvement_cycles (
+  cycle_id TEXT PRIMARY KEY,
+  version TEXT NOT NULL UNIQUE,
+  codename TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('active','eligible','closed')),
+  development_tokens INTEGER,
+  development_seconds REAL,
+  token_multiplier REAL NOT NULL DEFAULT 2.0,
+  time_multiplier REAL NOT NULL DEFAULT 2.0,
+  started_at TEXT NOT NULL,
+  last_checked_at TEXT,
+  eligible_at TEXT,
+  notified_at TEXT,
+  notification_acknowledged_at TEXT,
+  updated_at TEXT NOT NULL
+);
 """
 
 
@@ -278,6 +328,20 @@ def connect() -> sqlite3.Connection:
     for column, declaration in task_additions.items():
         if column not in task_columns:
             db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
+    cycle_columns = {
+        row["name"]
+        for row in db.execute(
+            "PRAGMA table_info(improvement_cycles)"
+        )
+    }
+    for column in (
+        "last_checked_at", "eligible_at", "notified_at",
+        "notification_acknowledged_at",
+    ):
+        if column not in cycle_columns:
+            db.execute(
+                f"ALTER TABLE improvement_cycles ADD COLUMN {column} TEXT"
+            )
     db.execute(
         "CREATE INDEX IF NOT EXISTS tasks_cache_key ON tasks(cache_key, created_at DESC)"
     )

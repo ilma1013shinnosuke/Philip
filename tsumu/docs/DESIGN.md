@@ -429,3 +429,81 @@ Proof Bundle 2.1、Context Pack 1.1、既存DB tableを削除・改名しない�
 v1.3ではMCP、VS Code拡張、Cursor固有連携、メニューバーアプリ、複数repository
 workspace、AI model起動を実装しない。これらはHermesの測定結果と安全性を確認した後の
 別releaseで扱う。
+
+## 15. v1.4 “Thoth”
+
+ThothはHermesのEvidence Deliveryを維持し、測定・改善判断・明示fileのEvidence選択を
+追加する。AI、Agent、editorを起動せず、登録repositoryをread-onlyのまま扱う。
+
+### 15.1 明示fileと関連test
+
+Task Contractのtaskまたはacceptance criteriaにproject-relative file名が含まれる場合、
+通常の語句scoreより先にimmutable snapshot上の完全pathまたはbasenameを解決する。
+取得できない、protected、budget内で選べない場合は`requested_files`と`unresolved`へ
+理由を返し、推測で別fileを代用しない。明示したsourceに関連するtestを要求した場合、
+任意のtest fileが見つかっただけではtest coverageをcompleteにしない。impact scopeは
+明示sourceを起点に計算する。
+
+credential、secret等を名前に含むfileは原則protectedである。ただしMarkdown等で
+broker、policy、design、contract、spec、guideと明示された設計文書はdocumentとして
+扱い、本文は従来どおり秘密検査とredactionを通す。秘密値らしい内容は返さない。
+
+高影響機器または機器横断検証は決定的risk ruleでcriticalとし、
+`frontier_review_required`と`compression_relaxed`をtrueにする。
+
+### 15.2 Savings Measurement Ledger
+
+Savings Ledgerは`prepare` 1 Deliveryにつき1 measurementを持つ。single-flightで同じ
+prepared Deliveryを返した場合はprepare attemptとcache hitだけを加算し、Delivery
+bytesを重複計上しない。状態は`open`、`acknowledged`、`finished`、`expired`、
+`historical`で、確定削減の集計対象は`acknowledged`と`finished`だけである。
+
+```text
+prepare -> open measurement
+same prepared delivery -> same measurement + attempt/cache count
+acknowledge -> confirmed hard measurement
+explicit finish -> confirmed + caller-reported actual values
+expiry without confirmation -> excluded from confirmed savings
+legacy context pack -> historical generated, confirmation unknown
+```
+
+測定値は次の3区分を混合しない。
+
+- `hard_measured`: canonical Delivery bytes、ACK、fragment/cache reuse、index run、local
+  runtime、prepare-to-close wall time、およびcallerが明示した実token・実時間・往復・
+  手戻り・test/criteria。
+- `estimated`: `utf8_bytes_divisor/v1`によるtoken推定と、
+  `avoided_local_and_delivery_work/v1`による時間range。算出根拠を必ず返す。
+- `counterfactual`: 同一Task Contract digestで`without_tsumu`と比較対象の実測routeが
+  揃う場合だけ。推定値は比較に入れない。
+
+`savings_measurements`はtask本文、Evidence本文、path、家庭情報、秘密値を保存せず、
+task digest、分類、opaque receiver、scalar metrics、由来だけを持つ。
+`savings_investments`は利用者が明示した開発時間・費用だけを保存する。未登録時のROIは
+`unknown`で、実A/Bがない場合の回収率・損益分岐は推定rangeと明記する。
+
+backfillは`evidence_deliveries`、`context_packs`、`runs`に既に保存された値だけを使う。
+Deliveryをbytesの正本、index runをsnapshot reuseの正本として二重計上を避ける。
+過去に取得されていないAI token、AI wall time、ACK、test結果を0で埋めない。
+Local APIとTask Coordinatorへ公開するのはread-onlyな`savings report`だけであり、
+finishとinvestment登録は明示CLIに限定する。
+
+### 15.3 横断改善cycle
+
+`improvement_cycles`はversion、codename、実測development tokens/seconds、各倍率、
+通知状態を持つ。release gateは全projectの同一Task Contract A/B実験を合算するが、
+比較対象でtestとacceptance criteriaが成功し、比較可能なquality scoreが低下していない
+実験だけをverified savingsに数える。tokenと時間の両方が既定2倍へ達した時だけ
+`next_minor_update_recommended: true`を返す。estimated savingsは進捗表示に使えても
+gateを解除しない。Philipは次版の開発を自動開始しない。
+
+macOS通知はlaunchdが3時間ごとに`cycle status`相当のSQLite集計だけを行う。
+repository scan、index、Evidence本文読込、外部通信、AI起動は行わない。初回達成時に
+通知し、acknowledgeされない場合は24時間以上空けて再通知する。
+
+### 15.4 互換性
+
+既存project、snapshot、Context Pack、Proof Bundle、Delivery、receiver ledgerを
+削除・改名しない。追加tableとindexはPhilipのlocal DBだけに加算する。旧CLI fieldは
+維持し、新しいcross-project report、cycle status、requested filesは追加fieldとして
+返す。

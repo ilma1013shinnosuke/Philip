@@ -19,9 +19,18 @@ from .snapshot_view import SnapshotView
 from .store import connect, current_snapshot_id, record_run, snapshot_row
 
 SCHEMA_VERSION = "2.1"
-PROOF_POLICY_VERSION = "proof-policy-v1.0.1-final"
+PROOF_POLICY_VERSION = "proof-policy-v1.4-thoth"
 SAFE_CATEGORIES = {"source", "document", "config", "test"}
 REQUIRED_CLASSES = ("contract", "implementation", "test", "counter_evidence")
+_PATH_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_./-])"
+    r"([A-Za-z0-9_.@()+-]+(?:/[A-Za-z0-9_.@()+-]+)*"
+    r"\.[A-Za-z0-9]{1,10})"
+)
+_SOURCE_SUFFIXES = {
+    ".c", ".cc", ".cpp", ".go", ".java", ".js", ".jsx", ".kt", ".m",
+    ".mm", ".php", ".py", ".rb", ".rs", ".swift", ".ts", ".tsx",
+}
 
 
 def _digest(*values: object) -> str:
@@ -230,6 +239,130 @@ def _counter_query(task: str) -> str:
     )[:1000]
 
 
+def _requested_paths(task: str, criteria: list[str]) -> list[str]:
+    values = _PATH_TOKEN.findall(" ".join([task, *criteria]))
+    return list(dict.fromkeys(value.removeprefix("./") for value in values))
+
+
+def _requested_class(path: str) -> str | None:
+    lowered = path.lower()
+    suffix = "." + lowered.rsplit(".", 1)[-1] if "." in lowered else ""
+    if suffix in {".md", ".mdx", ".rst", ".txt"}:
+        return "contract"
+    if (
+        "/test" in f"/{lowered}"
+        or lowered.startswith("test_")
+        or any(token in lowered for token in (".test.", ".spec.", "_test."))
+    ):
+        return "test"
+    if suffix in _SOURCE_SUFFIXES:
+        return "implementation"
+    return None
+
+
+def _explicit_path_candidates(
+    requested: list[str],
+    indexed: dict[str, dict[str, Any]],
+    snapshot_id: int,
+    *,
+    asks_for_tests: bool,
+    view: SnapshotView,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    facts: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    rows_by_path = {
+        str(row["path"]).lower(): row for row in indexed.values()
+    }
+    rows_by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in indexed.values():
+        rows_by_name.setdefault(
+            str(row["path"]).rsplit("/", 1)[-1].lower(), []
+        ).append(row)
+    resolved_source_stems: set[str] = set()
+    for value in requested:
+        lowered = value.lower()
+        matched = (
+            [rows_by_path[lowered]]
+            if lowered in rows_by_path
+            else rows_by_name.get(lowered.rsplit("/", 1)[-1], [])
+        )
+        if not matched:
+            statuses.append({
+                "requested": value,
+                "status": "not_indexed",
+                "resolved_paths": [],
+            })
+            continue
+        usable = [
+            row for row in matched
+            if row["is_text"] and row["category"] in SAFE_CATEGORIES
+        ]
+        if not usable:
+            statuses.append({
+                "requested": value,
+                "status": "unavailable",
+                "resolved_paths": [row["path"] for row in matched[:5]],
+            })
+            continue
+        statuses.append({
+            "requested": value,
+            "status": "selected",
+            "resolved_paths": [row["path"] for row in usable[:5]],
+        })
+        for row in usable:
+            symbols = [
+                symbol for symbol in json.loads(row["symbols_json"])
+                if str(symbol.get("kind", "")).lower() != "import"
+            ]
+            symbol = symbols[0] if symbols else {}
+            line_start = int(symbol.get("line", 1))
+            line_end = int(symbol.get("end", line_start))
+            match = {
+                "path_id": row["path_id"],
+                "line_start": line_start,
+                "line_end": line_end,
+                "relevance": 1.0,
+                "reason": ["explicit_path"],
+            }
+            facts.append(_match_to_fact(
+                snapshot_id,
+                match,
+                _evidence_class(row["category"], row["path"]),
+                indexed,
+            ))
+            if row["category"] == "source":
+                resolved_source_stems.add(
+                    row["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+                )
+    if asks_for_tests and resolved_source_stems:
+        for row in indexed.values():
+            if row["category"] != "test" or not row["is_text"]:
+                continue
+            text = view.text(row)
+            path_lower = str(row["path"]).lower()
+            if not any(
+                stem in path_lower or (text is not None and stem in text.lower())
+                for stem in resolved_source_stems
+            ):
+                continue
+            symbols = [
+                symbol for symbol in json.loads(row["symbols_json"])
+                if str(symbol.get("kind", "")).lower() != "import"
+            ]
+            symbol = symbols[0] if symbols else {}
+            match = {
+                "path_id": row["path_id"],
+                "line_start": int(symbol.get("line", 1)),
+                "line_end": int(symbol.get("end", symbol.get("line", 1))),
+                "relevance": .98,
+                "reason": ["explicit_path_related_test"],
+            }
+            facts.append(_match_to_fact(
+                snapshot_id, match, "test", indexed
+            ))
+    return facts, statuses
+
+
 def build_proof_bundle(
     project: str,
     task: str,
@@ -254,6 +387,17 @@ def build_proof_bundle(
     selected = current_snapshot_id(project) if snapshot_id is None else int(snapshot_id)
     view = SnapshotView.load(project, selected)
     indexed = view.by_path_id
+    requested_paths = _requested_paths(task, criteria)
+    asks_for_tests = bool(
+        re.search(r"(?i)\b(test|tests|testing|pytest|verify)\b|テスト|試験|検証", " ".join([task, *criteria]))
+    )
+    explicit_facts, requested_path_status = _explicit_path_candidates(
+        requested_paths,
+        indexed,
+        selected,
+        asks_for_tests=asks_for_tests,
+        view=view,
+    )
     matches = search_many(
         project,
         {
@@ -269,6 +413,12 @@ def build_proof_bundle(
     facts: list[dict[str, Any]] = []
     seen: set[tuple[str, int, int]] = set()
     candidates: list[dict[str, Any]] = []
+    for fact in explicit_facts:
+        key = (fact["path_id"], fact["line_start"], fact["line_end"])
+        if key in seen or len(facts) >= max_facts:
+            continue
+        seen.add(key)
+        facts.append(fact)
     for match in normal:
         row = indexed[match["path_id"]]
         evidence_class = _evidence_class(row["category"], row["path"])
@@ -328,6 +478,34 @@ def build_proof_bundle(
         kind: "complete" if kind in found_classes else "missing"
         for kind in REQUIRED_CLASSES
     }
+    requested_missing = [
+        item for item in requested_path_status
+        if item["status"] != "selected"
+    ]
+    for item in requested_missing:
+        evidence_class = _requested_class(item["requested"])
+        if evidence_class is not None:
+            coverage[evidence_class] = "missing"
+    explicit_implementation = [
+        fact for fact in facts
+        if fact["evidence_class"] == "implementation"
+        and "explicit_path" in (fact.get("reason") or [])
+    ]
+    explicit_related_tests = [
+        fact for fact in facts
+        if fact["evidence_class"] == "test"
+        and (
+            "explicit_path" in (fact.get("reason") or [])
+            or "explicit_path_related_test" in (fact.get("reason") or [])
+        )
+    ]
+    if asks_for_tests and explicit_implementation and not explicit_related_tests:
+        coverage["test"] = "missing"
+    coverage["explicit_paths"] = (
+        "complete" if requested_paths and not requested_missing
+        else "missing" if requested_missing
+        else "not_requested"
+    )
     # The counter pass is complete even when it finds no opposing candidate;
     # absence is different from skipping the search.
     coverage["counter_evidence"] = "complete"
@@ -335,7 +513,7 @@ def build_proof_bundle(
     lowered = task.lower()
     if re.search(r"design|architecture|contract|設計|仕様|契約", lowered):
         required.add("contract")
-    if re.search(r"test|verify|テスト|検証", lowered):
+    if asks_for_tests:
         required.add("test")
     required.add("counter_evidence")
     missing = sorted(kind for kind in required if coverage[kind] == "missing")
@@ -346,10 +524,14 @@ def build_proof_bundle(
         else "insufficient" if not facts
         else "partial"
     )
-    implementation_paths = [
+    all_implementation_paths = [
         fact["path"] for fact in facts
         if fact["evidence_class"] == "implementation"
     ]
+    implementation_paths = (
+        [fact["path"] for fact in explicit_implementation]
+        or all_implementation_paths
+    )
     impact = (
         affected(project, implementation_paths, selected)
         if implementation_paths else None
@@ -399,6 +581,13 @@ def build_proof_bundle(
         {"kind": "missing_evidence_class", "value": value}
         for value in missing
     ]
+    unresolved.extend({
+        "kind": "requested_file_not_retrieved",
+        "value": {
+            "requested": item["requested"],
+            "status": item["status"],
+        },
+    } for item in requested_missing)
     if "architecture_or_boundary" in risk_reasons and impact_status != "complete":
         unresolved.append({
             "kind": "design_impact_not_verified", "value": impact_status,
@@ -461,6 +650,7 @@ def build_proof_bundle(
         "claims": claims,
         "facts": compact_facts,
         "coverage_matrix": coverage,
+        "requested_files": requested_path_status,
         "evidence_coverage": quality,
         "structural_evidence_coverage": structural_quality,
         "substantive_evidence_verified": substantive_verified,

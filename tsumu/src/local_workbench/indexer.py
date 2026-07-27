@@ -22,6 +22,11 @@ SKIP_DIRS = {
     ".workbench-data", ".verification-state",
 }
 SECRET_NAMES = re.compile(r"(^|/)(\.env($|\.)|.*(secret|credential|private[_-]?key).*)", re.I)
+SAFE_SECURITY_DOCUMENT = re.compile(
+    r"(?i)(?:^|[/_.-])"
+    r"(?:broker|policy|design|contract|spec|guide|readme|architecture)"
+    r"(?:$|[/_.-])"
+)
 DB_EXT = {".db", ".sqlite", ".sqlite3", ".parquet", ".duckdb"}
 TEXT_EXT = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".swift",
@@ -40,6 +45,11 @@ MAX_BLOB_BYTES = 2_000_000
 
 def _category(rel: str, path: Path) -> str:
     low = rel.lower()
+    if (
+        path.suffix.lower() in {".md", ".rst", ".txt"}
+        and SAFE_SECURITY_DOCUMENT.search(path.stem)
+    ):
+        return "document"
     if SECRET_NAMES.search(low) or path.suffix.lower() in {".pem", ".key", ".p12"}:
         return "secret"
     if path.suffix.lower() in DB_EXT:

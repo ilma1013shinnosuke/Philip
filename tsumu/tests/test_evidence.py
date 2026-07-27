@@ -122,6 +122,92 @@ class EvidenceCompilerTests(unittest.TestCase):
         self.assertEqual(proof["fact_budget"]["effective"], 14)
         self.assertTrue(proof["fact_budget"]["auto_expanded"])
 
+    def test_explicit_paths_and_related_test_outrank_distractors(self):
+        (self.repo / "docs" / "FAMILY_CREDENTIAL_BROKER.md").write_text(
+            "# Family credential broker\nCredentials stay behind the family boundary.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "lib" / "family").mkdir(parents=True)
+        (self.repo / "lib" / "family" / "members.ts").write_text(
+            "export function familyMembers() { return []; }\n",
+            encoding="utf-8",
+        )
+        (self.repo / "tests" / "members.test.ts").write_text(
+            "import { familyMembers } from '../lib/family/members';\n"
+            "test('family boundary', () => { familyMembers(); });\n",
+            encoding="utf-8",
+        )
+        (self.repo / "src" / "edinet.py").write_text(
+            "def credential_review(): return 'market'\n",
+            encoding="utf-8",
+        )
+        (self.repo / "src" / "marketspeed.py").write_text(
+            "def family_test(): return 'market'\n",
+            encoding="utf-8",
+        )
+        snapshot = index("demo", self.repo)["snapshot"]
+        proof = build_proof_bundle(
+            "demo",
+            "FAMILY_CREDENTIAL_BROKER.md と lib/family/members.ts と"
+            "関連テストを確認してセキュリティ設計を検証",
+            snapshot_id=snapshot,
+        )
+        requested = {
+            item["requested"]: item for item in proof["requested_files"]
+        }
+        self.assertEqual(
+            requested["FAMILY_CREDENTIAL_BROKER.md"]["status"], "selected"
+        )
+        self.assertEqual(
+            requested["lib/family/members.ts"]["status"], "selected"
+        )
+        self.assertEqual(proof["coverage_matrix"]["test"], "complete")
+        self.assertEqual(
+            proof["impact_scope"]["source_paths"],
+            ["lib/family/members.ts"],
+        )
+        paths = {
+            get_evidence(
+                "demo", fact["fact_id"], snapshot, max_bytes=256
+            )["path"]
+            for fact in proof["facts"]
+        }
+        self.assertIn("docs/FAMILY_CREDENTIAL_BROKER.md", paths)
+        self.assertIn("lib/family/members.ts", paths)
+        self.assertIn("tests/members.test.ts", paths)
+
+    def test_missing_explicit_path_and_related_test_are_not_complete(self):
+        (self.repo / "src" / "members.ts").write_text(
+            "export const members = [];\n", encoding="utf-8"
+        )
+        snapshot = index("demo", self.repo)["snapshot"]
+        proof = build_proof_bundle(
+            "demo",
+            "docs/MISSING_POLICY.md と src/members.ts の関連テストを検証",
+            snapshot_id=snapshot,
+        )
+        self.assertEqual(proof["coverage_matrix"]["contract"], "missing")
+        self.assertEqual(proof["coverage_matrix"]["test"], "missing")
+        self.assertEqual(proof["coverage_matrix"]["explicit_paths"], "missing")
+        self.assertNotEqual(proof["evidence_coverage"], "sufficient")
+        self.assertTrue(any(
+            item["kind"] == "requested_file_not_retrieved"
+            for item in proof["unresolved"]
+        ))
+
+    def test_high_impact_device_cross_check_requires_frontier_review(self):
+        proof = build_proof_bundle(
+            "demo",
+            "高影響機器の横断検証を行い、関連テストを確認する",
+            snapshot_id=self.snapshot,
+        )
+        self.assertTrue(proof["frontier_review_required"])
+        self.assertTrue(proof["compression_relaxed"])
+        self.assertIn(
+            "high_impact_device_review",
+            proof["quality_gate"]["risk_reasons"],
+        )
+
     def test_counter_candidate_has_bounded_redacted_detail(self):
         (self.repo / "docs" / "RISK.md").write_text(
             "# Known mismatch\nAdapter timeout policy mismatch is unresolved.\n",

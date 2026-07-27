@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import uuid
 from typing import Any
 
@@ -12,6 +14,7 @@ EXPERIMENT_FIELDS = (
     "estimated_tokens", "context_pack_bytes", "request_count", "followup_count",
     "elapsed_seconds", "tests_passed", "acceptance_criteria_passed",
     "rework_count", "final_review_findings", "quality_score",
+    "task_contract_digest",
 )
 _NULLABLE_NUMERIC = {
     "total_input_tokens", "total_output_tokens", "estimated_tokens",
@@ -27,20 +30,33 @@ def record_experiment(project: str, values: dict[str, Any]) -> dict[str, Any]:
     record["experiment_id"] = record["experiment_id"] or uuid.uuid4().hex
     if record["route"] not in {
         "without_tsumu", "tsumu_v03", "tsumu_v04", "philip_v1",
-        "philip_v13",
+        "philip_v13", "philip_v14",
     }:
         raise ValueError(
             "route must be without_tsumu, tsumu_v03, tsumu_v04, "
-            "philip_v1, or philip_v13"
+            "philip_v1, philip_v13, or philip_v14"
         )
     if record["cold_or_warm"] not in {"cold", "warm", "unknown"}:
         raise ValueError("cold_or_warm must be cold, warm, or unknown")
     for field in _NULLABLE_NUMERIC:
-        if record[field] is not None and not isinstance(record[field], (int, float)):
-            raise ValueError(f"{field} must be numeric or null")
+        value = record[field]
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or float(value) < 0
+        ):
+            raise ValueError(f"{field} must be non-negative numeric or null")
+    if record["quality_score"] is not None and record["quality_score"] > 1:
+        raise ValueError("quality_score must be between 0 and 1")
     for field in ("tests_passed", "acceptance_criteria_passed"):
         if record[field] is not None and not isinstance(record[field], bool):
             raise ValueError(f"{field} must be boolean or null")
+    if record["task_contract_digest"] is not None and (
+        not isinstance(record["task_contract_digest"], str)
+        or not re.fullmatch(r"[0-9a-f]{16,64}", record["task_contract_digest"])
+    ):
+        raise ValueError("task_contract_digest must be a hexadecimal digest or null")
     elapsed_ms = round(float(record["elapsed_seconds"] or 0) * 1000)
     record_run(project, "experiment", elapsed_ms, record)
     return {

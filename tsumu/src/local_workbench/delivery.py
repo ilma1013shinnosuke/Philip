@@ -1,4 +1,4 @@
-"""Receiver-aware, exact evidence delivery for Philip Hermes.
+"""Receiver-aware, exact evidence delivery for Philip Thoth.
 
 Only acknowledged evidence may be referenced or used as an exact patch base.
 Every patch is locally reconstructed and hash-checked before it can leave the
@@ -10,6 +10,7 @@ import difflib
 import hashlib
 import json
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +24,7 @@ from .store import connect, project as project_row, record_run
 
 SCHEMA_VERSION = "2.2"
 SCHEMA_COMPATIBILITY = ["2.1", "2.0", "1.1", "1.0"]
-DELIVERY_POLICY_VERSION = "hermes-delivery-v1"
+DELIVERY_POLICY_VERSION = "thoth-delivery-v1"
 RECEIVER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 DELIVERY_RE = re.compile(r"^ed-[0-9a-f]{24}$")
 PROFILE_BYTES = {"compact": 800, "standard": 1600, "review": 4000}
@@ -315,6 +316,7 @@ def _quality_summary(proof: dict[str, Any]) -> dict[str, Any]:
             "counter_evidence_candidates"
         ],
         "quality_gate": proof["quality_gate"],
+        "requested_files": proof.get("requested_files", []),
     }
 
 
@@ -436,7 +438,7 @@ def prepare_delivery(
             "schema_version": SCHEMA_VERSION,
             "schema_compatibility": SCHEMA_COMPATIBILITY,
             "delivery_policy_version": DELIVERY_POLICY_VERSION,
-            "codename": "Hermes",
+            "codename": "Thoth",
             "operation": "prepare",
             "read_only": True,
             "repository_modified": False,
@@ -527,10 +529,13 @@ def prepare_task(
     profile: str = "compact",
     force_full: bool = False,
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     selected = snapshot_id
+    index_result: dict[str, Any] | None = None
     if selected is None:
         root = Path(project_row(project)["root"])
-        selected = int(index(project, root)["snapshot"])
+        index_result = index(project, root)
+        selected = int(index_result["snapshot"])
     proof = build_proof_bundle(
         project,
         task,
@@ -538,13 +543,25 @@ def prepare_task(
         snapshot_id=selected,
         max_facts=max_facts,
     )
-    return prepare_delivery(
+    output = prepare_delivery(
         project,
         proof,
         receiver_id,
         profile=profile,
         force_full=force_full,
     )
+    from .savings import record_prepare_measurement
+
+    output["savings"] = record_prepare_measurement(
+        project,
+        task,
+        output,
+        criteria=criteria,
+        proof=proof,
+        local_runtime_ms=round((time.perf_counter() - started) * 1000),
+        index_result=index_result,
+    )
+    return output
 
 
 def acknowledge_delivery(
@@ -634,6 +651,9 @@ def acknowledge_delivery(
         "receiver_id": receiver,
         "fragment_count": len(fragments),
     })
+    from .savings import acknowledge_measurement
+
+    acknowledge_measurement(project, delivery_id)
     return {
         "schema_version": SCHEMA_VERSION,
         "schema_compatibility": SCHEMA_COMPATIBILITY,
@@ -674,6 +694,9 @@ def delivery_status(project: str, receiver_id: str) -> dict[str, Any]:
                ORDER BY created_at DESC LIMIT 10""",
             (project, receiver),
         ).fetchall()
+    from .savings import backfill_savings
+
+    backfill_savings(project)
     return {
         "schema_version": SCHEMA_VERSION,
         "schema_compatibility": SCHEMA_COMPATIBILITY,

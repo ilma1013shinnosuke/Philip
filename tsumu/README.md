@@ -21,6 +21,13 @@ v1.3 “Hermes”では、v1.2相当の内部最適化を統合し、1つのimmu
 参照化し、変更本文はローカルで完全復元とhash一致を確認できた場合だけexact patchで
 配送します。`prepare`は索引、Proof、品質gate、配送形式の選択を1コマンドへまとめます。
 
+v1.4 “Thoth”では、複数projectを横断するSavings Ledgerと、品質を落とさず実測で
+回収できたtoken・時間を使う改善cycleを追加します。次のminor updateは、前版の
+開発tokenと時間を両方とも2倍回収した場合だけ推奨します。3時間ごとの確認はSQLiteの
+短い集計だけで、達成時に初回通知し、未確認なら24時間ごとに再通知します。
+また、タスクに明記されたfileを最優先し、未取得file・関連test不足・高影響機器の
+横断検証を安全側に明示します。
+
 ## セットアップ
 
 ```bash
@@ -309,6 +316,57 @@ Factのあるfile内で別箇所だけが変わった場合も、file content ha
 再送します。行移動など同一性を証明できない場合も追加・削除として扱います。削減率より
 Evidence recallを優先し、比較不能時はfull Bundleへフォールバックします。
 
+## Thoth Savings Ledger
+
+`philip prepare`はDeliveryと同時に、Evidence本文を持たない測定sessionを自動開始します。
+ACK、`savings finish`、または期限切れで締め、ACKされていない送信候補を確定削減へ
+数えません。既存Delivery、Context Pack、index/followup/verification runは由来付きで
+backfillしますが、受領確認のない過去Packは`historical_generated`として分離します。
+
+```bash
+philip savings report --project homecore --json
+philip savings report --all-projects --summary --json
+philip savings report --project homecore --recent-days 7 \
+  --task-class testing --receiver codex-task-123 --route philip_v14 --json
+philip savings report --project homecore --summary --json
+```
+
+`hard_measured`はDelivery bytes、ACK、reference/patch/cache、snapshot reuse、local
+runtimeと、外部から明示された実token・実時間だけです。`estimated`はversion付き
+bytes→token推定と、再走査・Evidence再送を避けた根拠から算出する時間rangeです。
+`counterfactual`は同じTask Contract digestについて`without_tsumu`と比較対象の
+実測A/Bが揃った場合だけ返し、それ以外は`null`です。改善cycleの解除にはさらに、
+比較対象のtestとacceptance criteriaが成功し、記録されたquality scoreが基準より
+低くないことが必要です。推定値だけでreleaseを推奨することはありません。
+
+Codex等から実測値を取得できた場合だけ追記します。未取得fieldは`null`のままです。
+
+```bash
+philip savings finish <measurement-id> --project homecore --data-json \
+  '{"total_input_tokens":1200,"total_output_tokens":300,"task_elapsed_seconds":42.5,"request_count":2,"followup_count":1,"rework_count":0,"tests_passed":true,"acceptance_criteria_passed":true}' --json
+```
+
+開発投資を登録しない限りROIは`unknown`です。投資時間・費用を登録した場合も、
+実A/Bがなければ回収率と損益分岐は推定rangeとして表示します。
+
+```bash
+philip savings investment --project homecore --data-json \
+  '{"development_hours":120,"development_cost":600000,"currency":"JPY","labor_value_per_hour":5000,"source":"owner_record"}' --json
+```
+
+Thoth自身の開発token・時間を実測値で登録し、2倍回収gateと通知を設定します。
+
+```bash
+philip savings cycle configure --version 1.4.0 --codename Thoth \
+  --development-tokens <actual> --development-seconds <actual> --json
+philip savings cycle status --json
+philip savings notify install --interval-hours 3 --json
+philip savings notify acknowledge --version 1.4.0 --json
+```
+
+通知は開発を自動開始しません。初回通知後、明示的にacknowledgeするまで24時間ごとに
+再通知します。確認処理はrepositoryを再索引せず、外部通信やAI起動も行いません。
+
 ## プロジェクト記憶と調査レシピ
 
 設計判断、命名、禁止事項、障害対策はsnapshot・根拠・confidence・期限付きで保存
@@ -325,6 +383,8 @@ tsumu recipe save adapter-check --project homecore \
 設計と安全モデルは [docs/DESIGN.md](docs/DESIGN.md) を参照してください。
 v1.3 “Hermes”への更新は
 [docs/UPGRADE_V13.md](docs/UPGRADE_V13.md)を参照してください。
+v1.4 “Thoth”への更新は
+[docs/UPGRADE_V14.md](docs/UPGRADE_V14.md)を参照してください。
 v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。
 利用中のv0.2から安全に切り替える手順は
 [docs/UPGRADE_V03.md](docs/UPGRADE_V03.md)を参照してください。

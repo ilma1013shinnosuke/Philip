@@ -5,7 +5,7 @@ PRODUCT_DISPLAY_NAME = "フィリップ"
 PRODUCT_ROLE = "Local Development Steward"
 FORMER_NAME = "Tsumu"
 COMPATIBILITY_CLI = "tsumu"
-CODENAME = "Hermes"
+CODENAME = "Thoth"
 
 
 def product_identity() -> dict[str, str]:

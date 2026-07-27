@@ -33,6 +33,13 @@ RISK_RULES = (
         r"(?i)\b(device operation|iot operation|actuator)\b|実機操作|機器操作",
     ),
     (
+        "high_impact_device_review",
+        r"(?i)\b(high[- ]impact|critical|safety[- ]critical)\s+"
+        r"(device|equipment)\b|"
+        r"(?:高影響|重要|安全重要)(?:機器|設備)|"
+        r"(?:機器|設備).{0,12}(?:横断検証|横断確認)",
+    ),
+    (
         "production",
         r"(?i)\b(production|deploy|release)\b|本番|デプロイ|リリース",
     ),
@@ -53,7 +60,7 @@ def classify_task_risk(task: str) -> dict[str, Any]:
     ]
     critical = {
         "secret_or_security", "deletion", "device_operation",
-        "database_change",
+        "database_change", "high_impact_device_review",
     }
     high_risk = bool(reasons)
     return {

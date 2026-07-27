@@ -28,6 +28,8 @@ _READ_ONLY_COMMANDS = {
     ("git", "review"),
     ("storage", "report"),
     ("metrics", "report"),
+    ("savings", "report"),
+    ("savings", "cycle", "status"),
     ("experiment", "report"),
     ("route", "recommend"),
     ("plan", "action"),
