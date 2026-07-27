@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import tempfile
@@ -78,6 +79,28 @@ class SavingsLedgerTests(unittest.TestCase):
             profile="standard",
             **options,
         )
+
+    def add_provisional_measurement(
+        self, *, tokens: int = 2_000, low_seconds: float = 0.2
+    ):
+        with connect() as db:
+            db.execute(
+                """INSERT INTO savings_measurements(
+                   measurement_id,project,source_kind,source_id,receiver_id,
+                   route,task_class,state,started_at,closed_at,
+                   hard_measured_json,estimated_json,provenance_json)
+                   VALUES(
+                     'sm-provisional','demo','delivery','ed-provisional',
+                     'test','philip_v14','testing','finished',
+                     CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'{}',?,'{}'
+                   )""",
+                (json.dumps({
+                    "estimated_saved_input_tokens": tokens,
+                    "estimated_total_avoidance_seconds_range": [
+                        low_seconds, low_seconds * 2
+                    ],
+                }),),
+            )
 
     def test_prepare_ack_and_external_finish_keep_categories_separate(self):
         prepared = self.prepare()
@@ -438,6 +461,82 @@ class SavingsLedgerTests(unittest.TestCase):
         self.assertEqual(gate["verified_savings"]["comparison_count"], 0)
         self.assertFalse(gate["policy"]["estimated_values_can_unlock"])
 
+    def test_provisional_recovery_is_visible_but_never_unlocks(self):
+        configure_cycle(
+            version="1.4.0",
+            codename="Thoth",
+            development_tokens=500,
+            development_seconds=0.05,
+        )
+        self.add_provisional_measurement()
+        gate = cycle_status(version="1.4.0")["gate"]
+        self.assertEqual(
+            gate["provisional_savings"]["estimated_input_tokens"], 2_000
+        )
+        self.assertTrue(gate["provisional_twofold_recovery_reached"])
+        self.assertEqual(gate["recovery_status"], "forecast_reached")
+        self.assertFalse(gate["provisional_savings"]["can_unlock"])
+        self.assertIsNone(gate["next_minor_update_recommended"])
+
+    def test_index_reuse_is_informational_not_token_gate_input(self):
+        configure_cycle(
+            version="1.4.0",
+            codename="Thoth",
+            development_tokens=500,
+            development_seconds=0.05,
+        )
+        record_run("demo", "index", 1, {
+            "snapshot_reused": True,
+            "publication_avoided": 1,
+            "files_scanned": 10,
+            "cache_hits": 10,
+            "bytes_reused": 8_000,
+        })
+        backfill_savings("demo")
+        gate = cycle_status(version="1.4.0")["gate"]
+        provisional = gate["provisional_savings"]
+        self.assertIsNone(provisional["estimated_input_tokens"])
+        self.assertEqual(
+            provisional["potential_repository_reread_tokens_avoided"],
+            2_000,
+        )
+        self.assertIsNone(gate["provisional_twofold_recovery_reached"])
+
+    @patch("local_workbench.savings.sys.platform", "darwin")
+    @patch("local_workbench.savings.subprocess.run")
+    def test_missing_development_cost_is_reported_in_notification(
+        self, run
+    ):
+        configure_cycle(version="1.4.0", codename="Thoth")
+        result = notification_check()
+        self.assertEqual(
+            result["notification_kind"], "measurement_setup_required"
+        )
+        self.assertTrue(result["notification_sent"])
+        self.assertIsNone(result["next_minor_update_recommended"])
+        command = run.call_args.args[0]
+        self.assertIn("未登録", command[2])
+
+    @patch("local_workbench.savings.sys.platform", "darwin")
+    @patch("local_workbench.savings.subprocess.run")
+    def test_provisional_notification_is_not_a_verified_unlock(
+        self, run
+    ):
+        configure_cycle(
+            version="1.4.0",
+            codename="Thoth",
+            development_tokens=500,
+            development_seconds=0.05,
+        )
+        self.add_provisional_measurement()
+        result = notification_check()
+        self.assertEqual(result["notification_kind"], "provisional_recovery")
+        self.assertTrue(result["notification_sent"])
+        self.assertIsNone(result["next_minor_update_recommended"])
+        command = run.call_args.args[0]
+        self.assertIn("推定", command[2])
+        self.assertIn("実測確認", command[2])
+
     @patch("local_workbench.savings.sys.platform", "darwin")
     @patch("local_workbench.savings.subprocess.run")
     def test_notification_repeats_after_24_hours_until_acknowledged(
@@ -483,6 +582,26 @@ class SavingsLedgerTests(unittest.TestCase):
         self.assertFalse(acknowledged["notification_sent"])
         self.assertTrue(acknowledged["notification_acknowledged"])
         self.assertEqual(run.call_count, 2)
+
+    def test_reconfiguring_cycle_resets_old_notification_state(self):
+        configure_cycle(version="1.4.0", codename="Thoth")
+        with connect() as db:
+            db.execute(
+                """UPDATE improvement_cycles
+                   SET notified_at='2000-01-01T00:00:00Z',
+                       notification_acknowledged_at='2000-01-01T00:01:00Z'
+                   WHERE version='1.4.0'"""
+            )
+        configured = configure_cycle(
+            version="1.4.0",
+            codename="Thoth",
+            development_tokens=100,
+            development_seconds=10,
+        )
+        self.assertIsNone(configured["cycle"]["notified_at"])
+        self.assertIsNone(
+            configured["cycle"]["notification_acknowledged_at"]
+        )
 
     @patch("local_workbench.savings.sys.platform", "darwin")
     @patch(

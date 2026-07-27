@@ -367,6 +367,20 @@ philip savings notify acknowledge --version 1.4.0 --json
 通知は開発を自動開始しません。初回通知後、明示的にacknowledgeするまで24時間ごとに
 再通知します。確認処理はrepositoryを再索引せず、外部通信やAI起動も行いません。
 
+### v1.4.1 緊急パッチ
+
+v1.4.1では、実測比較が揃うまで回収状況が`null`のまま沈黙する問題を修正しました。
+正式な更新条件は変えず、品質確認済みの実測トークンと実測時間だけがgateを解除します。
+一方、転送抑止量による`provisional_savings`を別枠で表示します。索引で再利用した
+bytesは、AIへ送信されたとは限らないため
+`potential_repository_reread_tokens_avoided`という参考値へ分離し、
+回収見込みの判定には使用しません。
+
+`recovery_status`は`measurement_setup_required`、`collecting`、
+`forecast_reached`、`verified_reached`を区別します。開発費が未登録なら設定不足、
+推定2倍では「回収見込み」、実測2倍では「正式達成」と通知します。
+推定値だけで次の開発を自動開始することはありません。
+
 ## プロジェクト記憶と調査レシピ
 
 設計判断、命名、禁止事項、障害対策はsnapshot・根拠・confidence・期限付きで保存

@@ -4,6 +4,19 @@ ThothはHermesへの加算です。差分インストールは行わず、検証
 再インストールします。既存project、snapshot、Context Pack、Proof Bundle、
 Delivery、receiver ledgerは維持されます。
 
+## v1.4.1 緊急パッチ
+
+v1.4.0では、開発費または同一タスクの実測比較がない場合、2倍回収gateが
+`null`のまま通知しませんでした。v1.4.1は正式gateを緩めず、次を追加します。
+
+- 開発費未登録を`measurement_setup_required`として通知
+- 転送抑止量による保守的な回収見込みを正式実測と分離
+- 推定2倍と実測2倍で通知文を分離
+- 索引再利用bytesは参考値とし、AI token回収gateへ算入しない
+- 開発費を登録し直した時に古い通知状態をリセット
+
+推定値は次の開発を自動開始せず、正式gateを解除しません。
+
 ## 出荷前確認
 
 ```bash

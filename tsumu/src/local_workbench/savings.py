@@ -224,11 +224,17 @@ def _estimated_from_hard(
     ai_high = (saved_tokens / 250) if saved_tokens is not None else None
     manual_low = references * 2 + patches + cache_hits * 0.02
     manual_high = references * 8 + patches * 4 + cache_hits * 0.10
+    has_estimated_avoidance = (
+        saved_tokens is not None or references > 0
+        or patches > 0 or cache_hits > 0
+    )
     total_low = (
-        round(manual_low + ai_low, 3) if ai_low is not None else None
+        round(manual_low + (ai_low or 0), 3)
+        if has_estimated_avoidance else None
     )
     total_high = (
-        round(manual_high + ai_high, 3) if ai_high is not None else None
+        round(manual_high + (ai_high or 0), 3)
+        if has_estimated_avoidance else None
     )
     basis = []
     if suppressed:
@@ -1140,6 +1146,10 @@ def configure_cycle(
                  development_seconds=excluded.development_seconds,
                  token_multiplier=excluded.token_multiplier,
                  time_multiplier=excluded.time_multiplier,
+                 state='active',
+                 eligible_at=NULL,
+                 notified_at=NULL,
+                 notification_acknowledged_at=NULL,
                  updated_at=excluded.updated_at""",
             (
                 cycle_id, version, codename, tokens, seconds,
@@ -1165,6 +1175,7 @@ def _ensure_current_cycle() -> None:
 def _release_gate(
     cycle: dict[str, Any],
     counterfactual: dict[str, Any] | None,
+    provisional: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     development_tokens = _nonnegative_int(cycle["development_tokens"])
     development_seconds = _nonnegative_float(
@@ -1198,6 +1209,43 @@ def _release_gate(
         if saved_seconds is not None
         and development_seconds not in (None, 0) else None
     )
+    provisional_tokens = (
+        provisional.get("estimated_input_tokens_saved")
+        if provisional is not None else None
+    )
+    provisional_time_range = (
+        provisional.get("estimated_time_saved_seconds_range")
+        if provisional is not None else None
+    )
+    provisional_seconds = (
+        provisional_time_range[0]
+        if isinstance(provisional_time_range, list)
+        and len(provisional_time_range) == 2 else None
+    )
+    provisional_token_ratio = (
+        round(float(provisional_tokens) / development_tokens, 4)
+        if provisional_tokens is not None
+        and development_tokens not in (None, 0) else None
+    )
+    provisional_time_ratio = (
+        round(float(provisional_seconds) / development_seconds, 4)
+        if provisional_seconds is not None
+        and development_seconds not in (None, 0) else None
+    )
+    provisional_known = all(
+        value is not None
+        for value in (
+            development_tokens, development_seconds,
+            provisional_tokens, provisional_seconds,
+        )
+    )
+    provisional_eligible = (
+        bool(
+            float(provisional_tokens) >= float(token_target)
+            and float(provisional_seconds) >= float(time_target)
+        )
+        if provisional_known else None
+    )
     known = all(
         value is not None
         for value in (
@@ -1222,6 +1270,13 @@ def _release_gate(
             reasons.append("token_recovery_below_threshold")
         if time_ratio is not None and time_ratio < time_multiplier:
             reasons.append("time_recovery_below_threshold")
+    recovery_status = (
+        "verified_reached" if eligible is True
+        else "forecast_reached" if provisional_eligible is True
+        else "measurement_setup_required"
+        if development_tokens is None or development_seconds is None
+        else "collecting"
+    )
     safe_budget = {
         "tokens": (
             min(
@@ -1268,6 +1323,29 @@ def _release_gate(
                 if counterfactual is not None else 0
             ),
         },
+        "provisional_savings": {
+            "estimated_input_tokens": provisional_tokens,
+            "estimated_time_seconds_range": provisional_time_range,
+            "potential_repository_reread_tokens_avoided": (
+                provisional.get(
+                    "potential_repository_reread_tokens_avoided"
+                )
+                if provisional is not None else None
+            ),
+            "measurement_count": (
+                provisional.get("measurement_count")
+                if provisional is not None else 0
+            ),
+            "basis": (
+                provisional.get("basis")
+                if provisional is not None else []
+            ),
+            "informational_basis": (
+                provisional.get("informational_basis")
+                if provisional is not None else []
+            ),
+            "can_unlock": False,
+        },
         "targets": {
             "tokens": token_target,
             "seconds": time_target,
@@ -1276,10 +1354,77 @@ def _release_gate(
             "tokens": token_ratio,
             "time": time_ratio,
         },
+        "provisional_recovery_ratio": {
+            "tokens": provisional_token_ratio,
+            "time_lower_bound": provisional_time_ratio,
+        },
+        "provisional_twofold_recovery_reached": provisional_eligible,
+        "recovery_status": recovery_status,
         "next_minor_update_recommended": eligible,
         "reasons": reasons,
         "safe_reinvestment_budget": safe_budget,
         "evaluation_load": "on_demand_sql_only",
+    }
+
+
+def _provisional_savings_since(started_at: str) -> dict[str, Any]:
+    """Return labelled estimates without weakening the verified gate."""
+    with connect() as db:
+        measurement_rows = db.execute(
+            """SELECT source_kind,estimated_json
+               FROM savings_measurements
+               WHERE datetime(started_at)>=datetime(?)
+                 AND (
+                   state IN ('acknowledged','finished')
+                   OR source_kind='run:index'
+                 )""",
+            (started_at,),
+        ).fetchall()
+        index_rows = db.execute(
+            """SELECT summary_json FROM runs
+               WHERE kind='index' AND datetime(started_at)>=datetime(?)""",
+            (started_at,),
+        ).fetchall()
+    token_estimates: list[Any] = []
+    time_ranges: list[list[Any]] = []
+    for row in measurement_rows:
+        estimated = _json(row["estimated_json"])
+        if row["source_kind"] != "run:index":
+            token_estimates.append(
+                estimated.get("estimated_saved_input_tokens")
+            )
+        value = estimated.get("estimated_total_avoidance_seconds_range")
+        if isinstance(value, list) and len(value) == 2:
+            time_ranges.append(value)
+    reused_bytes = _sum_known([
+        _nonnegative_int(_json(row["summary_json"]).get("bytes_reused"))
+        for row in index_rows
+    ])
+    index_tokens = (
+        int(reused_bytes) // TOKEN_ESTIMATOR["bytes_per_token"]
+        if reused_bytes is not None else None
+    )
+    tokens = _sum_known(token_estimates)
+    return {
+        "estimated_input_tokens_saved": (
+            int(tokens) if tokens is not None else None
+        ),
+        "estimated_time_saved_seconds_range": (
+            [
+                round(sum(float(value[0]) for value in time_ranges), 3),
+                round(sum(float(value[1]) for value in time_ranges), 3),
+            ]
+            if time_ranges else None
+        ),
+        "potential_repository_reread_tokens_avoided": index_tokens,
+        "measurement_count": len(measurement_rows),
+        "basis": [
+            "versioned_delivery_estimates",
+        ],
+        "informational_basis": ["index_bytes_reused_counterfactual"],
+        "confidence": "provisional",
+        "actual_values": False,
+        "can_unlock": False,
     }
 
 
@@ -1306,10 +1451,11 @@ def cycle_status(*, version: str | None = None) -> dict[str, Any]:
     counterfactual = _counterfactual(
         None, since=_parse_time(cycle["started_at"])
     )
+    provisional = _provisional_savings_since(cycle["started_at"])
     return {
         "schema_version": SCHEMA_VERSION,
         "cycle": cycle,
-        "gate": _release_gate(cycle, counterfactual),
+        "gate": _release_gate(cycle, counterfactual, provisional),
     }
 
 
@@ -1328,6 +1474,16 @@ def notification_check(*, notify: bool = True) -> dict[str, Any]:
     now = _iso(_utcnow())
     now_time = _parse_time(now) or _utcnow()
     eligible = gate.get("next_minor_update_recommended")
+    forecast_eligible = gate.get("provisional_twofold_recovery_reached")
+    setup_required = gate.get("recovery_status") == (
+        "measurement_setup_required"
+    )
+    notification_kind = (
+        "verified_recovery" if eligible is True
+        else "provisional_recovery" if forecast_eligible is True
+        else "measurement_setup_required" if setup_required
+        else None
+    )
     already_notified = cycle.get("notified_at") is not None
     acknowledged = cycle.get("notification_acknowledged_at") is not None
     previous_notification = _parse_time(cycle.get("notified_at"))
@@ -1337,14 +1493,24 @@ def notification_check(*, notify: bool = True) -> dict[str, Any]:
     )
     sent = False
     error = None
-    if eligible is True and not acknowledged and repeat_due and notify:
+    if notification_kind and not acknowledged and repeat_due and notify:
         if sys.platform != "darwin":
             error = "macos_notification_unavailable"
         else:
-            message = (
-                "次のマイナーアップデートを始められるだけ、"
-                "トークンと時間を節約できました。"
-            )
+            message = {
+                "verified_recovery": (
+                    "実測でトークンと時間を2倍回収しました。"
+                    "次の更新を検討できます。"
+                ),
+                "provisional_recovery": (
+                    "推定でトークンと時間を2倍回収しました。"
+                    "正式判定には実測確認が必要です。"
+                ),
+                "measurement_setup_required": (
+                    "2倍回収の判定に必要な開発トークンと"
+                    "開発時間が未登録です。"
+                ),
+            }[notification_kind]
             try:
                 subprocess.run(
                     [
@@ -1382,6 +1548,8 @@ def notification_check(*, notify: bool = True) -> dict[str, Any]:
         "checked": True,
         "cycle_id": cycle["cycle_id"],
         "next_minor_update_recommended": eligible,
+        "provisional_twofold_recovery_reached": forecast_eligible,
+        "notification_kind": notification_kind,
         "notification_sent": sent,
         "already_notified": already_notified,
         "notification_acknowledged": acknowledged,
