@@ -18,8 +18,20 @@ from typing import Any
 
 from .store import connect
 
-SCHEMA_VERSION = "1.0"
-SCHEMA_COMPATIBILITY = ["1.0"]
+# The legacy names (``hard_measured`` and ``counterfactual``) remain in the
+# public report.  These labels add an explicit meaning layer without changing
+# a stored ledger row or requiring a database migration.
+SCHEMA_VERSION = "1.1"
+SCHEMA_COMPATIBILITY = ["1.0", "1.1"]
+MEASUREMENT_CLASSES = {
+    "observed": "directly observed locally or explicitly supplied",
+    "estimated": "versioned deterministic estimate, not an actual saving",
+    "potential": "reference comparison, not an actual saving",
+    "verified": (
+        "quality-verified same Task Contract A/B comparison with actual "
+        "baseline and target measurements"
+    ),
+}
 TOKEN_ESTIMATOR = {
     "name": "utf8_bytes_divisor",
     "version": "1",
@@ -31,9 +43,9 @@ TIME_ESTIMATOR = {
 }
 CONFIRMED_STATES = {"acknowledged", "finished"}
 CURRENT_CYCLE = {
-    "cycle_id": "philip-1.4-thoth",
-    "version": "1.4.0",
-    "codename": "Thoth",
+    "cycle_id": "philip-1.5-themis",
+    "version": "1.5.0",
+    "codename": "Themis",
 }
 EXTERNAL_FIELDS = {
     "total_input_tokens", "total_output_tokens", "task_elapsed_seconds",
@@ -836,6 +848,11 @@ def backfill_savings(project: str) -> dict[str, int]:
                         summary.get("publication_avoided")
                     ),
                 }
+                # ``bytes_reused`` is an observed local quantity.  Its token
+                # conversion is deliberately reported only in ``potential``.
+                hard["repository_reread_bytes_avoided"] = (
+                    _nonnegative_int(summary.get("bytes_reused"))
+                )
             counts["runs"] += int(_insert_backfill(
                 db,
                 project=project,
@@ -1443,6 +1460,7 @@ def cycle_status(*, version: str | None = None) -> dict[str, Any]:
     if row is None:
         return {
             "schema_version": SCHEMA_VERSION,
+            "schema_compatibility": SCHEMA_COMPATIBILITY,
             "cycle": None,
             "next_minor_update_recommended": None,
             "reasons": ["improvement_cycle_not_configured"],
@@ -1454,6 +1472,7 @@ def cycle_status(*, version: str | None = None) -> dict[str, Any]:
     provisional = _provisional_savings_since(cycle["started_at"])
     return {
         "schema_version": SCHEMA_VERSION,
+        "schema_compatibility": SCHEMA_COMPATIBILITY,
         "cycle": cycle,
         "gate": _release_gate(cycle, counterfactual, provisional),
     }
@@ -1723,6 +1742,12 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
     historical_transmitted = _sum_known(
         hard_values(historical_context, "transmitted_bytes")
     ) or 0
+    repository_reread_bytes = _sum_known([
+        _nonnegative_int(
+            row["hard"].get("repository_reread_bytes_avoided")
+        )
+        for row in index_rows
+    ])
     basis_counts: dict[str, int] = {}
     for row in estimate_rows:
         for basis in row["estimated"].get("basis") or []:
@@ -1808,6 +1833,10 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
                     )
                     for row in index_rows
                 ]) or 0),
+                "repository_reread_bytes_avoided": (
+                    int(repository_reread_bytes)
+                    if repository_reread_bytes is not None else None
+                ),
             },
             "local_runtime_ms": _sum_known(
                 hard_values(confirmed, "local_runtime_ms")
@@ -1889,6 +1918,109 @@ def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         },
     }
     return result
+
+
+def _measurement_breakdown(
+    aggregate: dict[str, Any],
+    counterfactual: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Return mutually exclusive labels for report display and policy checks.
+
+    The values intentionally remain derived from the existing ledger fields:
+    no guessed tokens or elapsed time are introduced for old measurements.
+    """
+    observed = aggregate["hard_measured"]
+    estimated = aggregate["estimated"]
+    reread_bytes = (
+        observed.get("snapshot_reuse") or {}
+    ).get("repository_reread_bytes_avoided")
+    transmitted = observed.get("transmitted_bytes")
+    potential_tokens = (
+        (int(reread_bytes) + TOKEN_ESTIMATOR["bytes_per_token"] - 1)
+        // TOKEN_ESTIMATOR["bytes_per_token"]
+        if reread_bytes is not None else None
+    )
+    concentration = (
+        round(
+            max(0.0, 1 - min(int(transmitted), int(reread_bytes))
+            / int(reread_bytes)),
+            4,
+        )
+        if reread_bytes not in (None, 0) and transmitted not in (None, 0)
+        else None
+    )
+    baseline_available = bool(
+        counterfactual and counterfactual.get("comparison_count")
+    )
+    quality_comparisons = (
+        int(counterfactual.get("quality_verified_comparison_count") or 0)
+        if baseline_available else 0
+    )
+    verified_tokens = (
+        counterfactual.get("verified_actual_tokens_saved")
+        if baseline_available else None
+    )
+    verified_seconds = (
+        counterfactual.get("verified_actual_elapsed_seconds_saved")
+        if baseline_available else None
+    )
+    verified_gate_eligible = bool(
+        quality_comparisons > 0
+        and verified_tokens is not None
+        and verified_seconds is not None
+    )
+    return {
+        "observed": {
+            "measurement_class": "observed",
+            "candidate_bytes": observed.get("candidate_bytes"),
+            "full_bytes": observed.get("full_bytes"),
+            "transmitted_bytes": observed.get("transmitted_bytes"),
+            "suppressed_bytes": observed.get("suppressed_bytes"),
+            "delivery_reduction_rate": observed.get("reduction_rate"),
+            "local_runtime_ms": observed.get("local_runtime_ms"),
+            "actual_input_tokens": observed.get("total_input_tokens"),
+            "actual_output_tokens": observed.get("total_output_tokens"),
+            "actual_task_elapsed_seconds": observed.get(
+                "external_task_elapsed_seconds"
+            ),
+            "gate_eligible": False,
+        },
+        "estimated": {
+            "measurement_class": "estimated",
+            "estimated_delivery_input_tokens_saved": estimated.get(
+                "estimated_saved_input_tokens"
+            ),
+            "estimated_time_saved_seconds_range": estimated.get(
+                "estimated_time_saved_seconds_range"
+            ),
+            "token_estimator": estimated.get("token_estimator"),
+            "time_estimator": estimated.get("time_estimator"),
+            "gate_eligible": False,
+        },
+        "potential": {
+            "measurement_class": "potential",
+            "baseline": "full_repository_resend",
+            "repository_reread_bytes_avoided": reread_bytes,
+            "potential_repository_reread_tokens_avoided": potential_tokens,
+            "context_concentration_rate": concentration,
+            "actual_token_reduction": None,
+            "actual_time_reduction_seconds": None,
+            "gate_eligible": False,
+        },
+        "verified": {
+            "measurement_class": "verified",
+            "without_philip_baseline_available": baseline_available,
+            "quality_verified_comparison_count": quality_comparisons,
+            "actual_token_reduction": verified_tokens,
+            "actual_time_reduction_seconds": verified_seconds,
+            "actual_reduction_status": (
+                "verified" if verified_gate_eligible
+                else "quality_not_verified" if baseline_available
+                else "unverified"
+            ),
+            "gate_eligible": verified_gate_eligible,
+        },
+    }
 
 
 def _roi(
@@ -2060,6 +2192,9 @@ def savings_report(
     ]
     selected_aggregate = _aggregate(selected)
     counterfactual = _counterfactual(project)
+    measurement_breakdown = _measurement_breakdown(
+        selected_aggregate, counterfactual
+    )
     roi = (
         _roi(project, selected_aggregate, counterfactual)
         if project is not None else {
@@ -2120,6 +2255,9 @@ def savings_report(
             selected_aggregate["hard_measured"]["total_input_tokens"],
         "actual_total_output_tokens":
             selected_aggregate["hard_measured"]["total_output_tokens"],
+        "actual_reduction_status": measurement_breakdown["verified"][
+            "actual_reduction_status"
+        ],
         "roi_status": roi["status"],
     }
     result = {
@@ -2136,11 +2274,12 @@ def savings_report(
             "route": route,
         },
         "measurement_categories": {
-            "hard_measured": "observed locally or explicitly supplied",
-            "estimated": "versioned deterministic estimator",
+            **MEASUREMENT_CLASSES,
+            "hard_measured": "legacy alias for observed",
             "counterfactual":
-                "same Task Contract with actual baseline and target routes",
+                "legacy source for verified same Task Contract A/B results",
         },
+        "measurement_breakdown": measurement_breakdown,
         "summary": summary,
         "backfill_added": backfill,
         "project_breakdown": by_project,

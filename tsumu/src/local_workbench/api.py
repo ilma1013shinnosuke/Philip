@@ -24,6 +24,7 @@ _READ_ONLY_COMMANDS = {
     ("session", "status"),
     ("search",),
     ("inspect",),
+    ("test",),
     ("security", "scan"),
     ("git", "review"),
     ("storage", "report"),
@@ -80,6 +81,8 @@ def run_command(argv: Any) -> tuple[int, dict[str, Any]]:
     if any(not isinstance(arg, str) or len(arg) > MAX_ARG_LENGTH for arg in argv):
         return 400, _response(False, error={"type": "invalid_request", "message": "argv items must be short strings"})
     clean = [arg for arg in argv if arg != "--json"]
+    if {"--approve-local-generation", "--approve-isolated-execution"}.intersection(clean):
+        return 403, _response(False, error={"type": "command_not_allowed", "message": "API permits test planning, not code execution"})
     if not any(clean[: len(prefix)] == list(prefix) for prefix in _READ_ONLY_COMMANDS):
         return 403, _response(False, error={"type": "command_not_allowed", "message": "API permits read-only commands only"})
     try:

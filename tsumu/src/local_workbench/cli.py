@@ -104,6 +104,11 @@ def parser() -> argparse.ArgumentParser:
 
     test_p = subs.add_parser("test")
     test_p.add_argument("--project")
+    test_p.add_argument("--task", default="")
+    test_p.add_argument(
+        "--criterion", dest="criteria", action="append", default=[]
+    )
+    test_p.add_argument("--plan-only", action="store_true")
     test_p.add_argument("--approve-local-generation", action="store_true")
     test_p.add_argument("--approve-isolated-execution", action="store_true")
 
@@ -297,6 +302,7 @@ def parser() -> argparse.ArgumentParser:
     summarize.add_argument("--project")
     summarize.add_argument("--max-bytes", type=int, default=2_000_000)
     summarize.add_argument("--max-lines", type=int, default=20_000)
+    summarize.add_argument("--previous-summary-json")
 
     home_p = subs.add_parser("homecore")
     home_sub = home_p.add_subparsers(dest="action", required=True)
@@ -646,7 +652,12 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             })
         return result
     if args.area == "test":
-        result = quality(root, args.approve_isolated_execution)
+        result = quality(
+            root,
+            args.approve_isolated_execution and not args.plan_only,
+            task=args.task,
+            criteria=args.criteria,
+        )
         if result.get("executed"):
             record_run(name, "verification", 0, {
                 "passed": result.get("passed"),
@@ -673,10 +684,21 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             data = review_consistency(name, args.snapshot)
         return envelope(command, data, name)
     if args.area == "logs":
+        previous_summary = None
+        if args.previous_summary_json:
+            try:
+                previous_summary = json.loads(args.previous_summary_json)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "--previous-summary-json must be valid JSON"
+                ) from exc
+            if not isinstance(previous_summary, dict):
+                raise ValueError("--previous-summary-json must be a JSON object")
         return envelope(
             command,
             summarize_log(
-                name, args.path, max_bytes=args.max_bytes, max_lines=args.max_lines
+                name, args.path, max_bytes=args.max_bytes,
+                max_lines=args.max_lines, previous_summary=previous_summary,
             ),
             name,
         )

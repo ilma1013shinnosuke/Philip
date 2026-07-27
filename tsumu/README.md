@@ -28,6 +28,10 @@ v1.4 “Thoth”では、複数projectを横断するSavings Ledgerと、品質�
 また、タスクに明記されたfileを最優先し、未取得file・関連test不足・高影響機器の
 横断検証を安全側に明示します。
 
+v1.5 “Themis”では、観測値・推定値・repository比較の参考値・品質確認済みA/B実測を
+固定schemaで分離します。関連testの選択計画、network拒否の隔離実行、短い失敗fingerprint
+も追加し、Philipは検証の実行結果をAIへ渡す前に圧縮します。
+
 ## セットアップ
 
 ```bash
@@ -399,6 +403,8 @@ v1.3 “Hermes”への更新は
 [docs/UPGRADE_V13.md](docs/UPGRADE_V13.md)を参照してください。
 v1.4 “Thoth”への更新は
 [docs/UPGRADE_V14.md](docs/UPGRADE_V14.md)を参照してください。
+01_相談・設計と02_実装・検証の共通運用は
+[docs/OPERATIONS.md](docs/OPERATIONS.md)を参照してください。
 v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。
 利用中のv0.2から安全に切り替える手順は
 [docs/UPGRADE_V03.md](docs/UPGRADE_V03.md)を参照してください。

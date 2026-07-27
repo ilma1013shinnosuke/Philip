@@ -51,6 +51,11 @@ _CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("warning", re.compile(r"\b(?:warn(?:ing)?|deprecated)\b", re.I)),
 )
 
+# A warning may be useful context, but it is not a failed verification result.
+# Keep this deliberately small and deterministic: callers can safely compare a
+# summary made by an older Philip without interpreting arbitrary log prose.
+_FAILURE_CATEGORIES = frozenset({"timeout", "auth", "database", "network", "error"})
+
 
 def redact(text: str) -> str:
     """Remove common credential forms without exposing their values."""
@@ -75,6 +80,81 @@ def classify(text: str) -> str:
         if pattern.search(text):
             return name
     return "other"
+
+
+def failure_fingerprint(text: str) -> str:
+    """Return a stable, redaction-safe identifier for one log failure.
+
+    Values which commonly make one occurrence unique (timestamps, request
+    IDs, addresses and secrets) are removed by :func:`signature` before the
+    digest is calculated.  The identifier is intentionally opaque so it can
+    be kept in a task ledger without retaining the original log text.
+    """
+    normalized = signature(text) or "<blank>"
+    return "ff-" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def _failure_record(item: dict[str, Any]) -> dict[str, Any]:
+    """Return the compact, non-prose form used in a failure delta."""
+    return {
+        "fingerprint": item["fingerprint"],
+        "category": item["category"],
+        "count": item["count"],
+        "first_line": item["first_line"],
+        "last_line": item["last_line"],
+    }
+
+
+def compare_failure_summaries(
+    current: dict[str, Any], previous: dict[str, Any] | None, *, max_groups: int = 50
+) -> dict[str, Any]:
+    """Compare compact summaries without reopening either source log.
+
+    The function accepts a previous result from :func:`summarize_log`.  It
+    ignores malformed or non-failure groups rather than trusting caller data,
+    and it never carries samples or signatures into the delta response.
+    """
+    if max_groups <= 0:
+        raise ValueError("max_groups must be positive")
+
+    def records(summary: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        if not isinstance(summary, dict):
+            return {}
+        raw_groups = summary.get("groups")
+        if not isinstance(raw_groups, list):
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        for item in raw_groups[:max_groups]:
+            if not isinstance(item, dict) or item.get("category") not in _FAILURE_CATEGORIES:
+                continue
+            fingerprint = item.get("fingerprint")
+            if not isinstance(fingerprint, str) or not fingerprint.startswith("ff-"):
+                continue
+            if not all(isinstance(item.get(field), int) for field in ("count", "first_line", "last_line")):
+                continue
+            result[fingerprint] = _failure_record(item)
+        return result
+
+    current_records = records(current)
+    previous_records = records(previous)
+    current_keys = set(current_records)
+    previous_keys = set(previous_records)
+    new_keys = current_keys - previous_keys
+    resolved_keys = previous_keys - current_keys
+    persistent_keys = current_keys & previous_keys
+
+    def ordered(keys: set[str], source: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted((source[key] for key in keys), key=lambda item: (item["category"], item["fingerprint"]))
+
+    return {
+        "previous_available": previous is not None,
+        "new": ordered(new_keys, current_records),
+        "resolved": ordered(resolved_keys, previous_records),
+        "persistent": ordered(persistent_keys, current_records),
+        "new_count": len(new_keys),
+        "resolved_count": len(resolved_keys),
+        "persistent_count": len(persistent_keys),
+    }
 
 
 def _safe_log_path(root: Path, relative_path: str) -> Path:
@@ -104,6 +184,7 @@ def summarize_log(
     max_lines: int = 20_000,
     max_groups: int = 50,
     sample_chars: int = 300,
+    previous_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Aggregate repeated log lines while returning only short, redacted samples."""
     if min(max_bytes, max_lines, max_groups, sample_chars) <= 0:
@@ -137,6 +218,7 @@ def summarize_log(
                 groups[key] = {
                     "signature": key[:sample_chars],
                     "category": classify(line),
+                    "fingerprint": failure_fingerprint(line),
                     "count": 1,
                     "first_line": lines_read,
                     "last_line": lines_read,
@@ -158,7 +240,8 @@ def summarize_log(
     counts: dict[str, int] = {}
     for item in groups.values():
         counts[item["category"]] = counts.get(item["category"], 0) + item["count"]
-    return {
+    failure_groups = [item for item in returned if item["category"] in _FAILURE_CATEGORIES]
+    result = {
         "project": project_name,
         "path": relative_path,
         "read_only": True,
@@ -176,4 +259,13 @@ def summarize_log(
         "omitted_groups": omitted_groups,
         "truncated": truncated,
         "estimated_tokens_saved": max(0, (decoded_chars - output_chars) // 4),
+        "failure_group_count": sum(
+            1 for item in groups.values() if item["category"] in _FAILURE_CATEGORIES
+        ),
+        "failure_line_count": sum(item["count"] for item in groups.values() if item["category"] in _FAILURE_CATEGORIES),
+        "returned_failure_group_count": len(failure_groups),
     }
+    result["failure_delta"] = compare_failure_summaries(
+        result, previous_summary, max_groups=max_groups
+    )
+    return result

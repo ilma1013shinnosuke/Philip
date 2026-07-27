@@ -502,6 +502,69 @@ class SavingsLedgerTests(unittest.TestCase):
         )
         self.assertIsNone(gate["provisional_twofold_recovery_reached"])
 
+    def test_report_separates_observed_potential_and_unverified_savings(self):
+        prepared = self.prepare()
+        acknowledge_delivery("demo", prepared["delivery_id"], "savings-client")
+        record_run("demo", "index", 105, {
+            "snapshot_reused": True,
+            "publication_avoided": 1,
+            "files_scanned": 42,
+            "cache_hits": 42,
+            "bytes_reused": 1_880_000,
+        })
+        report = savings_report("demo")
+        breakdown = report["measurement_breakdown"]
+        self.assertEqual(report["schema_version"], "1.1")
+        self.assertIn("1.0", report["schema_compatibility"])
+        self.assertEqual(
+            breakdown["observed"]["measurement_class"], "observed"
+        )
+        self.assertEqual(
+            breakdown["potential"]["measurement_class"], "potential"
+        )
+        self.assertEqual(
+            breakdown["potential"]["baseline"], "full_repository_resend"
+        )
+        self.assertEqual(
+            breakdown["potential"]["potential_repository_reread_tokens_avoided"],
+            470_000,
+        )
+        self.assertFalse(breakdown["potential"]["gate_eligible"])
+        self.assertFalse(
+            breakdown["verified"]["without_philip_baseline_available"]
+        )
+        self.assertIsNone(breakdown["verified"]["actual_token_reduction"])
+        self.assertIsNone(breakdown["verified"]["actual_time_reduction_seconds"])
+        self.assertEqual(
+            breakdown["verified"]["actual_reduction_status"], "unverified"
+        )
+        self.assertFalse(breakdown["verified"]["gate_eligible"])
+
+    def test_verified_class_requires_quality_checked_ab_measurement(self):
+        digest = "a" * 32
+        for route, tokens, elapsed in (
+            ("without_tsumu", 1_000, 100),
+            ("philip_v15", 100, 20),
+        ):
+            record_experiment("demo", {
+                "route": route,
+                "task_class": "testing",
+                "cold_or_warm": "warm",
+                "task_contract_digest": digest,
+                "total_input_tokens": tokens,
+                "total_output_tokens": 0,
+                "elapsed_seconds": elapsed,
+                "tests_passed": True,
+                "acceptance_criteria_passed": True,
+                "quality_score": .9,
+            })
+        verified = savings_report("demo")["measurement_breakdown"]["verified"]
+        self.assertTrue(verified["without_philip_baseline_available"])
+        self.assertEqual(verified["actual_reduction_status"], "verified")
+        self.assertEqual(verified["actual_token_reduction"], 900)
+        self.assertEqual(verified["actual_time_reduction_seconds"], 80)
+        self.assertTrue(verified["gate_eligible"])
+
     @patch("local_workbench.savings.sys.platform", "darwin")
     @patch("local_workbench.savings.subprocess.run")
     def test_missing_development_cost_is_reported_in_notification(

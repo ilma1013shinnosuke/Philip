@@ -1,4 +1,4 @@
-"""Receiver-aware, exact evidence delivery for Philip Thoth.
+"""Receiver-aware, exact evidence delivery for Philip Themis.
 
 Only acknowledged evidence may be referenced or used as an exact patch base.
 Every patch is locally reconstructed and hash-checked before it can leave the
@@ -438,7 +438,7 @@ def prepare_delivery(
             "schema_version": SCHEMA_VERSION,
             "schema_compatibility": SCHEMA_COMPATIBILITY,
             "delivery_policy_version": DELIVERY_POLICY_VERSION,
-            "codename": "Thoth",
+            "codename": "Themis",
             "operation": "prepare",
             "read_only": True,
             "repository_modified": False,

@@ -127,3 +127,13 @@ class TaskApiTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(state["data"]["state"], "succeeded")
         self.assertTrue(state["data"]["result"]["ok"])
+
+    def test_read_only_test_plan_is_available_without_execution(self):
+        status, payload = self.request(
+            "/v1/command",
+            {"argv": ["test", "--project", "demo", "--task", "sensor_timeout"]},
+        )
+        self.assertEqual(status, 200)
+        result = payload["data"]
+        self.assertFalse(result["executed"])
+        self.assertIn("selection", result)

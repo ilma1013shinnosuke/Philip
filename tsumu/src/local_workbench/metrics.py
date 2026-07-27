@@ -30,11 +30,11 @@ def record_experiment(project: str, values: dict[str, Any]) -> dict[str, Any]:
     record["experiment_id"] = record["experiment_id"] or uuid.uuid4().hex
     if record["route"] not in {
         "without_tsumu", "tsumu_v03", "tsumu_v04", "philip_v1",
-        "philip_v13", "philip_v14",
+        "philip_v13", "philip_v14", "philip_v15",
     }:
         raise ValueError(
             "route must be without_tsumu, tsumu_v03, tsumu_v04, "
-            "philip_v1, philip_v13, or philip_v14"
+            "philip_v1, philip_v13, philip_v14, or philip_v15"
         )
     if record["cold_or_warm"] not in {"cold", "warm", "unknown"}:
         raise ValueError("cold_or_warm must be cold, warm, or unknown")

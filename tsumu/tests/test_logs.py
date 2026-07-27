@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from local_workbench.logs import summarize_log
+from local_workbench.logs import compare_failure_summaries, failure_fingerprint, summarize_log
 from local_workbench.store import add_project
 
 
@@ -38,6 +38,9 @@ class LogSummaryTests(unittest.TestCase):
         self.assertEqual(result["groups"][0]["count"], 2)
         self.assertEqual(result["groups"][0]["first_line"], 1)
         self.assertEqual(result["groups"][0]["last_line"], 2)
+        self.assertTrue(result["groups"][0]["fingerprint"].startswith("ff-"))
+        self.assertEqual(result["failure_group_count"], 2)
+        self.assertEqual(result["failure_line_count"], 3)
         self.assertNotIn(secret, repr(result))
         self.assertIn("<REDACTED>", repr(result))
 
@@ -58,6 +61,58 @@ class LogSummaryTests(unittest.TestCase):
         for path in ("../outside.log", "linked.log", ".env"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 summarize_log("demo", path)
+
+    def test_failure_fingerprint_is_stable_and_redacts_values(self):
+        first = "2026-01-01T10:00:01Z ERROR request 101 api_key=never-return-this"
+        second = "2026-01-01T10:00:02Z ERROR request 202 api_key=other-secret"
+        self.assertEqual(failure_fingerprint(first), failure_fingerprint(second))
+        self.assertNotIn("never-return-this", failure_fingerprint(first))
+
+    def test_failure_delta_reports_new_resolved_and_persistent(self):
+        previous_path = self.repo / "previous.log"
+        current_path = self.repo / "current.log"
+        previous_path.write_text(
+            "ERROR worker 1 timed out\nERROR legacy database constraint\n", encoding="utf-8"
+        )
+        current_path.write_text(
+            "ERROR worker 2 timed out\nERROR network connection refused\n", encoding="utf-8"
+        )
+        previous = summarize_log("demo", "previous.log")
+        current = summarize_log("demo", "current.log", previous_summary=previous)
+        delta = current["failure_delta"]
+        self.assertTrue(delta["previous_available"])
+        self.assertEqual(delta["new_count"], 1)
+        self.assertEqual(delta["resolved_count"], 1)
+        self.assertEqual(delta["persistent_count"], 1)
+        self.assertEqual(delta["new"][0]["category"], "network")
+        self.assertEqual(delta["resolved"][0]["category"], "database")
+        self.assertEqual(delta["persistent"][0]["category"], "timeout")
+        self.assertNotIn("sample", repr(delta))
+        self.assertNotIn("signature", repr(delta))
+
+    def test_previous_success_reports_all_current_failures_as_new(self):
+        (self.repo / "success.log").write_text("INFO complete\n", encoding="utf-8")
+        (self.repo / "failed.log").write_text("ERROR failed job 42\n", encoding="utf-8")
+        previous = summarize_log("demo", "success.log")
+        current = summarize_log("demo", "failed.log", previous_summary=previous)
+        self.assertEqual(current["failure_delta"]["new_count"], 1)
+        self.assertEqual(current["failure_delta"]["resolved_count"], 0)
+
+    def test_comparison_ignores_untrusted_or_non_failure_previous_groups(self):
+        current = {
+            "groups": [
+                {
+                    "fingerprint": "ff-0123456789abcdef",
+                    "category": "warning",
+                    "count": 1,
+                    "first_line": 1,
+                    "last_line": 1,
+                }
+            ]
+        }
+        result = compare_failure_summaries(current, {"groups": "not-a-list"})
+        self.assertEqual(result["new_count"], 0)
+        self.assertTrue(result["previous_available"])
 
 
 if __name__ == "__main__":

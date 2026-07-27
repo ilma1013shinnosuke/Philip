@@ -19,7 +19,7 @@ from .snapshot_view import SnapshotView
 from .store import connect, current_snapshot_id, record_run, snapshot_row
 
 SCHEMA_VERSION = "2.1"
-PROOF_POLICY_VERSION = "proof-policy-v1.4-thoth"
+PROOF_POLICY_VERSION = "proof-policy-v1.5-themis"
 SAFE_CATEGORIES = {"source", "document", "config", "test"}
 REQUIRED_CLASSES = ("contract", "implementation", "test", "counter_evidence")
 _PATH_TOKEN = re.compile(

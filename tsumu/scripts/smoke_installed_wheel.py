@@ -154,7 +154,7 @@ def main() -> int:
             "savings_confirmed":
                 savings["data"]["summary"]["confirmed_delivery_count"] == 1,
             "cycle_status_available":
-                cycle["data"]["schema_version"] == "1.0",
+                "1.0" in cycle["data"].get("schema_compatibility", []),
             "secret_value_returned": False,
             "compatibility_entrypoint": "tsumu",
         }, separators=(",", ":")))

@@ -23,6 +23,9 @@ JSON、詳細は `search` と `inspect` で段階取得する。
 6. 既存ファイル変更、Git、対象DB変更、外部API、実機操作、削除・認証・設定変更は
    実行しない。品質コマンドは明示承認後も隔離コピーとnetwork拒否sandbox内だけで行う。
 
+01_相談・設計と02_実装・検証の共通運用は、唯一の正本である
+[docs/OPERATIONS.md](OPERATIONS.md)で定義する。
+
 ## 2. コンポーネント
 
 ```text
@@ -507,3 +510,18 @@ repository scan、index、Evidence本文読込、外部通信、AI起動は行�
 削除・改名しない。追加tableとindexはPhilipのlocal DBだけに加算する。旧CLI fieldは
 維持し、新しいcross-project report、cycle status、requested filesは追加fieldとして
 返す。
+
+## 16. v1.5 “Themis”
+
+Themisは、AI利用量の実測、version付き推定、repository全体を再送した場合の参考比較、
+品質確認済みA/B実測を別のmeasurement classとして返す。`observed`はlocal bytes・runtime
+や明示入力、`estimated`はversion付き推定器、`potential`はrepository再読込相当、
+`verified`は同一Task Contractの品質確認済みA/Bだけである。baselineがなければactual
+token/time reductionは`null`かつ`unverified`であり、potentialとestimatedはrelease gateを
+解除しない。既存の`hard_measured`、`estimated`、`counterfactual` fieldは互換のため残す。
+
+検証係はtask/criteriaから関連testを計画する。関連が証明できない場合、または設計、
+security、DB、Git、削除、外部API、実機に関わる場合は全testとfrontier reviewを推奨する。
+実行は明示承認後のnetwork拒否disposable copyだけで行い、登録repositoryへ生成物を残さない。
+failure summaryはredact済みfingerprint、件数、前回との差分だけを返し、長いログ本文や秘密値を
+返さない。
