@@ -85,7 +85,7 @@ Coordinator を中核機能として持つ。Codex、Local API、Desktop UIの�
 結果本体はtask一覧へ埋め込まず、つむ領域のresult cacheへ保存する。
 一覧・進捗は短いJSONだけを返し、`task result <id>` で必要な詳細を段階取得する。
 
-予定するCLI:
+現在利用できる主なCLI:
 
 ```text
 tsumu task submit --project homecore -- context build --project homecore --query "adapter timeout"
