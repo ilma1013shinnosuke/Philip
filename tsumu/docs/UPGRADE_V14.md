@@ -22,12 +22,12 @@ v1.4.0では、開発費または同一タスクの実測比較がない場合�
 ```bash
 python3 -m venv /temporary/path/philip-v14-check
 /temporary/path/philip-v14-check/bin/pip install --no-deps \
-  tsumu_dev_companion-1.4.0-py3-none-any.whl
+  tsumu_dev_companion-1.4.1-py3-none-any.whl
 /temporary/path/philip-v14-check/bin/philip --version
 /temporary/path/philip-v14-check/bin/tsumu --version
 ```
 
-両入口が`1.4.0`を返すこと、wheelだけの環境で全module import、`project status`、
+両入口が`1.4.1`を返すこと、wheelだけの環境で全module import、`project status`、
 `proof build`、`prepare`、acknowledgement、Savings report、cycle statusが成功することを
 確認します。登録repositoryを使う実地確認では一時`WORKBENCH_HOME`を使用します。
 
