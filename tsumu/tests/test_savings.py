@@ -666,6 +666,25 @@ class SavingsLedgerTests(unittest.TestCase):
             configured["cycle"]["notification_acknowledged_at"]
         )
 
+    def test_notification_check_preserves_explicit_active_older_cycle(self):
+        configure_cycle(
+            version="1.4.0",
+            codename="Thoth",
+            development_tokens=100,
+            development_seconds=10,
+        )
+
+        result = notification_check(notify=False)
+
+        self.assertEqual(result["cycle_id"], "philip-1.4-thoth")
+        with connect() as db:
+            versions = [
+                row["version"] for row in db.execute(
+                    "SELECT version FROM improvement_cycles ORDER BY version"
+                )
+            ]
+        self.assertEqual(versions, ["1.4.0"])
+
     @patch("local_workbench.savings.sys.platform", "darwin")
     @patch(
         "local_workbench.savings.shutil.which",
