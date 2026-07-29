@@ -21,7 +21,9 @@ RISK_RULES = (
     ),
     (
         "database_change",
-        r"(?i)\b(database change|schema migration|db change)\b|DB変更|データベース変更",
+        r"(?i)\b(database change|database migration|schema migration|db change|"
+        r"indexeddb|migration)\b|DB変更|データベース変更|"
+        r"スキーマ(?:変更|移行)|マイグレーション",
     ),
     ("deletion", r"(?i)\b(delete|remove permanently)\b|削除"),
     (

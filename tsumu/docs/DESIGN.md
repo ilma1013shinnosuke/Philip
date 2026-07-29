@@ -454,6 +454,13 @@ Task Contractのtaskまたはacceptance criteriaにproject-relative file名が�
 任意のtest fileが見つかっただけではtest coverageをcompleteにしない。impact scopeは
 明示sourceを起点に計算する。
 
+Task Contractが変更fileまたは差分の確認を求める場合、`snapshot_changes`の追加・変更
+fileを優先Evidenceとし、対象数までFact budgetを上限内で拡張する。budget、protected
+分類、削除によって取得できない項目は`changed_files`と`unresolved`へ残し、
+`changed_paths` coverageをmissingにする。impact scopeは変更されたsourceを起点にする。
+risk分類はtaskだけでなくacceptance criteriaも対象とし、IndexedDBとmigrationは
+DB変更としてfrontier reviewを要求する。
+
 credential、secret等を名前に含むfileは原則protectedである。ただしMarkdown等で
 broker、policy、design、contract、spec、guideと明示された設計文書はdocumentとして
 扱い、本文は従来どおり秘密検査とredactionを通す。秘密値らしい内容は返さない。

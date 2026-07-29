@@ -290,6 +290,10 @@ snapshotの原文へ戻れます。protected分類の内容はFactにしませ�
 Proof BundleはTask Contractの合格条件に対して、contract、implementation、test、
 counter-evidenceのCoverage Matrixを作ります。反証探索は常に実行し、必要な種類が
 欠ける、関連fileがstale、または判断が必要な場合はローカル完結せず圧縮を緩めます。
+Task Contractが変更fileや差分の確認を求める場合は、対象snapshotの追加・変更fileを
+検索scoreより先に選びます。選択できない変更fileは`changed_files`と`unresolved`へ
+残し、無関係な実装でcoverageを満たしません。risk判定にはacceptance criteriaも含め、
+IndexedDBやmigrationをDB変更として安全側に扱います。
 architecture、security、本番、Git履歴、DB、削除、外部API、実機に関する質問は、
 coverageが十分でも`frontier_review_required`となり、削減率より確認を優先します。
 Task Capsuleは本文を再送せず、claim、coverage、未解決事項、Fact IDだけで作業を

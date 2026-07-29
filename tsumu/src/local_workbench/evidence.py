@@ -28,8 +28,9 @@ _PATH_TOKEN = re.compile(
     r"\.[A-Za-z0-9]{1,10})"
 )
 _SOURCE_SUFFIXES = {
-    ".c", ".cc", ".cpp", ".go", ".java", ".js", ".jsx", ".kt", ".m",
-    ".mm", ".php", ".py", ".rb", ".rs", ".swift", ".ts", ".tsx",
+    ".c", ".cc", ".cpp", ".go", ".java", ".js", ".jsx", ".mjs", ".cjs",
+    ".kt", ".m", ".mm", ".php", ".py", ".rb", ".rs", ".swift", ".ts",
+    ".tsx", ".mts", ".cts",
 }
 
 
@@ -244,6 +245,21 @@ def _requested_paths(task: str, criteria: list[str]) -> list[str]:
     return list(dict.fromkeys(value.removeprefix("./") for value in values))
 
 
+def _snapshot_changes(
+    project: str, snapshot_id: int
+) -> list[dict[str, str]]:
+    with connect() as db:
+        found = db.execute(
+            """SELECT path,change_kind FROM snapshot_changes
+               WHERE snapshot_id=? ORDER BY path""",
+            (snapshot_id,),
+        ).fetchall()
+    return [
+        {"path": str(row["path"]), "change": str(row["change_kind"])}
+        for row in found
+    ]
+
+
 def _requested_class(path: str) -> str | None:
     lowered = path.lower()
     suffix = "." + lowered.rsplit(".", 1)[-1] if "." in lowered else ""
@@ -376,20 +392,38 @@ def build_proof_bundle(
     criteria = [value.strip() for value in (criteria or []) if value.strip()]
     if len(criteria) > 20 or any(len(value) > 500 for value in criteria):
         raise ValueError("acceptance criteria must be at most 20 short values")
-    risk_classification = classify_task_risk(task)
+    combined_task = " ".join([task, *criteria])
+    risk_classification = classify_task_risk(combined_task)
     requested_max_facts = max_facts
-    max_facts = (
-        risk_classification["recommended_max_facts"]
-        if max_facts is None else int(max_facts)
-    )
-    if not 3 <= max_facts <= 50:
-        raise ValueError("max facts must be between 3 and 50")
     selected = current_snapshot_id(project) if snapshot_id is None else int(snapshot_id)
     view = SnapshotView.load(project, selected)
     indexed = view.by_path_id
     requested_paths = _requested_paths(task, criteria)
+    asks_for_changes = bool(re.search(
+        r"(?i)\b(changed files?|modified files?|git diff|diff review)\b|"
+        r"変更ファイル|変更差分|変更箇所|差分",
+        combined_task,
+    ))
+    snapshot_changes = _snapshot_changes(project, selected) if asks_for_changes else []
+    changed_paths = [
+        item["path"] for item in snapshot_changes
+        if item["change"] != "deleted"
+    ]
+    priority_path_count = len(set([*requested_paths, *changed_paths]))
+    max_facts = (
+        max(
+            risk_classification["recommended_max_facts"],
+            min(50, priority_path_count),
+        )
+        if max_facts is None else int(max_facts)
+    )
+    if not 3 <= max_facts <= 50:
+        raise ValueError("max facts must be between 3 and 50")
     asks_for_tests = bool(
-        re.search(r"(?i)\b(test|tests|testing|pytest|verify)\b|テスト|試験|検証", " ".join([task, *criteria]))
+        re.search(
+            r"(?i)\b(test|tests|testing|pytest|verify)\b|テスト|試験|検証",
+            combined_task,
+        )
     )
     explicit_facts, requested_path_status = _explicit_path_candidates(
         requested_paths,
@@ -398,6 +432,29 @@ def build_proof_bundle(
         asks_for_tests=asks_for_tests,
         view=view,
     )
+    changed_facts, changed_path_status = _explicit_path_candidates(
+        changed_paths,
+        indexed,
+        selected,
+        asks_for_tests=False,
+        view=view,
+    )
+    for fact in changed_facts:
+        fact["reason"] = ["snapshot_change"]
+    for item in changed_path_status:
+        item["change"] = next(
+            (
+                change["change"] for change in snapshot_changes
+                if change["path"] == item["requested"]
+            ),
+            "unknown",
+        )
+    changed_path_status.extend({
+        "requested": item["path"],
+        "status": "deleted",
+        "resolved_paths": [],
+        "change": "deleted",
+    } for item in snapshot_changes if item["change"] == "deleted")
     matches = search_many(
         project,
         {
@@ -413,7 +470,7 @@ def build_proof_bundle(
     facts: list[dict[str, Any]] = []
     seen: set[tuple[str, int, int]] = set()
     candidates: list[dict[str, Any]] = []
-    for fact in explicit_facts:
+    for fact in [*explicit_facts, *changed_facts]:
         key = (fact["path_id"], fact["line_start"], fact["line_end"])
         if key in seen or len(facts) >= max_facts:
             continue
@@ -473,6 +530,13 @@ def build_proof_bundle(
         })
         if len(counter_candidates) >= 2:
             break
+    selected_paths = {fact["path"] for fact in facts}
+    for status in [*requested_path_status, *changed_path_status]:
+        if (
+            status["status"] == "selected"
+            and not selected_paths.intersection(status["resolved_paths"])
+        ):
+            status["status"] = "omitted_by_budget"
     found_classes = {fact["evidence_class"] for fact in facts}
     coverage = {
         kind: "complete" if kind in found_classes else "missing"
@@ -482,39 +546,54 @@ def build_proof_bundle(
         item for item in requested_path_status
         if item["status"] != "selected"
     ]
+    changed_missing = [
+        item for item in changed_path_status
+        if item["status"] != "selected"
+    ]
     for item in requested_missing:
         evidence_class = _requested_class(item["requested"])
         if evidence_class is not None:
             coverage[evidence_class] = "missing"
-    explicit_implementation = [
+    priority_implementation = [
         fact for fact in facts
         if fact["evidence_class"] == "implementation"
-        and "explicit_path" in (fact.get("reason") or [])
+        and (
+            "explicit_path" in (fact.get("reason") or [])
+            or "snapshot_change" in (fact.get("reason") or [])
+        )
     ]
-    explicit_related_tests = [
+    priority_related_tests = [
         fact for fact in facts
         if fact["evidence_class"] == "test"
         and (
             "explicit_path" in (fact.get("reason") or [])
             or "explicit_path_related_test" in (fact.get("reason") or [])
+            or "snapshot_change" in (fact.get("reason") or [])
         )
     ]
-    if asks_for_tests and explicit_implementation and not explicit_related_tests:
+    if asks_for_tests and priority_implementation and not priority_related_tests:
         coverage["test"] = "missing"
     coverage["explicit_paths"] = (
         "complete" if requested_paths and not requested_missing
         else "missing" if requested_missing
         else "not_requested"
     )
+    coverage["changed_paths"] = (
+        "complete" if asks_for_changes and changed_path_status and not changed_missing
+        else "missing" if asks_for_changes
+        else "not_requested"
+    )
     # The counter pass is complete even when it finds no opposing candidate;
     # absence is different from skipping the search.
     coverage["counter_evidence"] = "complete"
     required = {"implementation"}
-    lowered = task.lower()
+    lowered = combined_task.lower()
     if re.search(r"design|architecture|contract|設計|仕様|契約", lowered):
         required.add("contract")
     if asks_for_tests:
         required.add("test")
+    if asks_for_changes:
+        required.add("changed_paths")
     required.add("counter_evidence")
     missing = sorted(kind for kind in required if coverage[kind] == "missing")
     stale = _stale_evidence(project, selected, facts, view=view)
@@ -529,7 +608,7 @@ def build_proof_bundle(
         if fact["evidence_class"] == "implementation"
     ]
     implementation_paths = (
-        [fact["path"] for fact in explicit_implementation]
+        [fact["path"] for fact in priority_implementation]
         or all_implementation_paths
     )
     impact = (
@@ -566,7 +645,7 @@ def build_proof_bundle(
             for fact in facts
         )
         for evidence_class in required
-        if evidence_class != "counter_evidence"
+        if evidence_class not in {"counter_evidence", "changed_paths"}
     )
     substantive_verified = not risk_reasons and (
         required_classes_verified
@@ -588,6 +667,14 @@ def build_proof_bundle(
             "status": item["status"],
         },
     } for item in requested_missing)
+    unresolved.extend({
+        "kind": "changed_file_not_retrieved",
+        "value": {
+            "path": item["requested"],
+            "status": item["status"],
+            "change": item["change"],
+        },
+    } for item in changed_missing)
     if "architecture_or_boundary" in risk_reasons and impact_status != "complete":
         unresolved.append({
             "kind": "design_impact_not_verified", "value": impact_status,
@@ -651,6 +738,7 @@ def build_proof_bundle(
         "facts": compact_facts,
         "coverage_matrix": coverage,
         "requested_files": requested_path_status,
+        "changed_files": changed_path_status,
         "evidence_coverage": quality,
         "structural_evidence_coverage": structural_quality,
         "substantive_evidence_verified": substantive_verified,
@@ -659,7 +747,7 @@ def build_proof_bundle(
         "counter_evidence_candidates": counter_candidates,
         "impact_scope": {
             "status": impact_status,
-            "source_paths": implementation_paths[:5],
+            "source_paths": implementation_paths[:10],
             "impacted_count": len(impact["impacted"]) if impact else None,
             "impacted_paths": [
                 item["path"] for item in (impact or {}).get("impacted", [])[:10]

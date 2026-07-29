@@ -29,7 +29,8 @@ SAFE_SECURITY_DOCUMENT = re.compile(
 )
 DB_EXT = {".db", ".sqlite", ".sqlite3", ".parquet", ".duckdb"}
 TEXT_EXT = {
-    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".swift",
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
+    ".go", ".rs", ".java", ".kt", ".swift",
     ".c", ".h", ".cpp", ".hpp", ".rb", ".sh", ".zsh", ".toml", ".yaml", ".yml", ".json",
     ".md", ".txt", ".ini", ".cfg", ".sql", ".css", ".scss", ".html",
 }

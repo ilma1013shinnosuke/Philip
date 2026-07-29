@@ -176,6 +176,73 @@ class EvidenceCompilerTests(unittest.TestCase):
         self.assertIn("lib/family/members.ts", paths)
         self.assertIn("tests/members.test.ts", paths)
 
+    def test_changed_files_drive_plutus_review_and_prevent_false_sufficient(self):
+        distractor = self.repo / "examples" / "d1" / "app" / "api" / "notes"
+        distractor.mkdir(parents=True)
+        (distractor / "route.ts").write_text(
+            "export function saveFamilyAssetToIndexedDB() { return 'note'; }\n",
+            encoding="utf-8",
+        )
+        index("demo", self.repo)
+
+        changed_content = {
+            "app/family-balance-sheet-editor.tsx":
+                "export function FamilyBalanceSheetEditor() { return null; }\n",
+            "lib/assets/device-store.ts":
+                "export function saveAssetToIndexedDB() { return true; }\n",
+            "lib/assets/family-balance-sheet.ts":
+                "export function calculateFamilyBalanceSheet() { return 0; }\n",
+            "lib/device-database.ts":
+                "export function appendDeviceRecord() { return true; }\n",
+            "lib/family-backup.ts":
+                "export function restoreFamilyBackup() { return true; }\n",
+            "tests/family-assets.test.mjs":
+                "test('family assets', () => {});\n",
+            "tests/prototype.test.mjs":
+                "test('prototype compatibility', () => {});\n",
+        }
+        for relative, content in changed_content.items():
+            path = self.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        snapshot = index("demo", self.repo)["snapshot"]
+
+        proof = build_proof_bundle(
+            "demo",
+            "P1-11: 所有者、持分、確認状態をIndexedDBへ追記保存し、"
+            "家族集計とバックアップから再現できること。",
+            criteria=[
+                "変更ファイルと関連testを選択し、DB migration、"
+                "追記不変条件、バックアップ互換をレビューする"
+            ],
+            snapshot_id=snapshot,
+        )
+
+        changed = {
+            item["requested"]: item["status"]
+            for item in proof["changed_files"]
+        }
+        self.assertEqual(changed, {
+            relative: "selected" for relative in changed_content
+        })
+        self.assertEqual(proof["coverage_matrix"]["changed_paths"], "complete")
+        self.assertNotEqual(proof["evidence_coverage"], "sufficient")
+        self.assertTrue(proof["frontier_review_required"])
+        self.assertIn(
+            "database_change", proof["quality_gate"]["risk_reasons"]
+        )
+        self.assertGreaterEqual(
+            proof["fact_budget"]["effective"], len(changed_content)
+        )
+        self.assertNotIn(
+            "examples/d1/app/api/notes/route.ts",
+            proof["impact_scope"]["source_paths"],
+        )
+        self.assertIn(
+            "app/family-balance-sheet-editor.tsx",
+            proof["impact_scope"]["source_paths"],
+        )
+
     def test_missing_explicit_path_and_related_test_are_not_complete(self):
         (self.repo / "src" / "members.ts").write_text(
             "export const members = [];\n", encoding="utf-8"

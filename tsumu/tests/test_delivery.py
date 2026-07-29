@@ -199,6 +199,11 @@ class HermesDeliveryTests(unittest.TestCase):
         self.assertIn(
             changed["delivery"]["mode"], {"mixed", "patch", "full"}
         )
+        self.assertNotEqual(changed["delivery"]["mode"], "full")
+        self.assertTrue(
+            changed["delivery"]["patches"]
+            or changed["delivery"]["references"]
+        )
         with connect() as db:
             known = {
                 row["fragment_id"]: row["redacted_text"]

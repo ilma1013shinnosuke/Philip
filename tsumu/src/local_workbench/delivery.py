@@ -317,6 +317,7 @@ def _quality_summary(proof: dict[str, Any]) -> dict[str, Any]:
         ],
         "quality_gate": proof["quality_gate"],
         "requested_files": proof.get("requested_files", []),
+        "changed_files": proof.get("changed_files", []),
     }
 
 
