@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import plistlib
 import re
 import shutil
 import subprocess
@@ -15,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .macos_notifications import install_schedule, send_notification
 from .savings_primitives import (
     _digest,
     _iso,
@@ -1468,37 +1468,26 @@ def notification_check(*, notify: bool = True) -> dict[str, Any]:
     sent = False
     error = None
     if notification_kind and not acknowledged and repeat_due and notify:
-        if sys.platform != "darwin":
-            error = "macos_notification_unavailable"
-        else:
-            message = {
-                "verified_recovery": (
-                    "実測でトークンと時間を2倍回収しました。"
-                    "次の更新を検討できます。"
-                ),
-                "provisional_recovery": (
-                    "推定でトークンと時間を2倍回収しました。"
-                    "正式判定には実測確認が必要です。"
-                ),
-                "measurement_setup_required": (
-                    "2倍回収の判定に必要な開発トークンと"
-                    "開発時間が未登録です。"
-                ),
-            }[notification_kind]
-            try:
-                subprocess.run(
-                    [
-                        "osascript", "-e",
-                        f'display notification "{message}" '
-                        f'with title "Philip {cycle["codename"]}"',
-                    ],
-                    check=True,
-                    capture_output=True,
-                    timeout=5,
-                )
-                sent = True
-            except (OSError, subprocess.SubprocessError) as exc:
-                error = type(exc).__name__
+        message = {
+            "verified_recovery": (
+                "実測でトークンと時間を2倍回収しました。"
+                "次の更新を検討できます。"
+            ),
+            "provisional_recovery": (
+                "推定でトークンと時間を2倍回収しました。"
+                "正式判定には実測確認が必要です。"
+            ),
+            "measurement_setup_required": (
+                "2倍回収の判定に必要な開発トークンと"
+                "開発時間が未登録です。"
+            ),
+        }[notification_kind]
+        sent, error = send_notification(
+            message,
+            f"Philip {cycle['codename']}",
+            platform=sys.platform,
+            runner=subprocess.run,
+        )
     with connect() as db:
         db.execute(
             """UPDATE improvement_cycles
@@ -1570,64 +1559,17 @@ def acknowledge_notification(
 def install_notification_schedule(
     *, interval_hours: int = 3
 ) -> dict[str, Any]:
-    if sys.platform != "darwin":
-        raise ValueError("notification schedule is supported on macOS")
-    if not 1 <= int(interval_hours) <= 24:
-        raise ValueError("interval_hours must be between 1 and 24")
-    executable = shutil.which("philip")
-    if executable is None:
-        raise ValueError("philip executable is not available on PATH")
-    home = Path.home()
-    launch_agents = home / "Library" / "LaunchAgents"
-    logs = home / "Library" / "Logs" / "Philip"
-    launch_agents.mkdir(parents=True, exist_ok=True)
-    logs.mkdir(parents=True, exist_ok=True)
-    label = "com.philip.savings-gate"
-    destination = launch_agents / f"{label}.plist"
-    payload = {
-        "Label": label,
-        "ProgramArguments": [
-            executable, "savings", "notify", "check", "--json",
-        ],
-        "RunAtLoad": True,
-        "StartInterval": int(interval_hours) * 3600,
-        "ProcessType": "Background",
-        "LowPriorityIO": True,
-        "StandardOutPath": str(logs / "savings-gate.log"),
-        "StandardErrorPath": str(logs / "savings-gate-error.log"),
-    }
-    temporary = destination.with_suffix(".plist.tmp")
-    temporary.write_bytes(plistlib.dumps(payload, sort_keys=True))
-    temporary.chmod(0o600)
-    os.replace(temporary, destination)
-    domain = f"gui/{os.getuid()}"
-    subprocess.run(
-        ["launchctl", "bootout", domain, str(destination)],
-        check=False,
-        capture_output=True,
-        timeout=5,
-    )
-    loaded = subprocess.run(
-        ["launchctl", "bootstrap", domain, str(destination)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    if loaded.returncode:
-        raise OSError(
-            "launchd could not load the Philip savings schedule"
-        )
     return {
         "schema_version": SCHEMA_VERSION,
-        "installed": True,
-        "label": label,
-        "interval_hours": int(interval_hours),
-        "run_at_load": True,
-        "low_priority_io": True,
-        "plist": str(destination),
-        "repository_scans": False,
-        "ai_started": False,
+        **install_schedule(
+            interval_hours=interval_hours,
+            platform=sys.platform,
+            executable=shutil.which("philip"),
+            user_home=Path.home(),
+            uid=os.getuid(),
+            runner=subprocess.run,
+            replace=os.replace,
+        ),
     }
 
 
