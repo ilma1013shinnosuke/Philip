@@ -49,6 +49,7 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - 最初の構造変更は、既存保存先の決定をplatform adapterへ分離し、`store.py`からOS分岐を除く。
 - `savings.py`の最初の分離は、時刻・hash・JSON・数値正規化の純粋関数を独立させ、公開関数と保存schemaを維持する。
 - macOS通知とlaunchd生成はadapterへ隔離し、Savings Ledgerの判定・DB処理とOS操作を分離する。
+- 測定用のtask分類は決定的な独立moduleへ分離し、v1.7の司令塔から再利用できる境界にする。
 
 ### v1.7「タスク司令塔」— 第1〜2週
 

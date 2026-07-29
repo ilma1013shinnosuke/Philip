@@ -26,6 +26,7 @@ from .savings_primitives import (
     _utcnow,
 )
 from .store import connect
+from .task_classification import classify_task
 
 # The legacy names (``hard_measured`` and ``counterfactual``) remain in the
 # public report.  These labels add an explicit meaning layer without changing
@@ -70,25 +71,6 @@ INVESTMENT_FIELDS = {
 
 def _measurement_id(project: str, source_kind: str, source_id: str) -> str:
     return "sm-" + _digest(project, source_kind, source_id)[:24]
-
-
-def classify_task(task: str) -> str:
-    lowered = task.lower()
-    rules = (
-        ("security", ("security", "secret", "credential", "認証", "秘密", "脆弱")),
-        ("architecture", ("architecture", "design", "boundary", "設計", "境界", "構造")),
-        ("database", ("database", "schema", "migration", " db ", "データベース", "移行")),
-        ("git", ("git", "commit", "push", "merge", "履歴")),
-        ("external_or_device", ("api", "network", "device", "実機", "外部", "lan")),
-        ("testing", ("test", "pytest", "lint", "build", "テスト", "試験", "検証")),
-        ("implementation", ("implement", "code", "fix", "実装", "改修", "修正")),
-        ("investigation", ("search", "inspect", "review", "調査", "確認", "分析")),
-    )
-    padded = f" {lowered} "
-    for task_class, terms in rules:
-        if any(term in padded for term in terms):
-            return task_class
-    return "routine"
 
 
 def _delivery_hard(
