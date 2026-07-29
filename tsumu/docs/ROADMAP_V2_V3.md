@@ -1,4 +1,4 @@
-# Philip v2〜v3 ロードマップ
+# Philip v2〜v4 ロードマップ
 
 ## 1. 最終目標
 
@@ -50,6 +50,7 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - `savings.py`の最初の分離は、時刻・hash・JSON・数値正規化の純粋関数を独立させ、公開関数と保存schemaを維持する。
 - macOS通知とlaunchd生成はadapterへ隔離し、Savings Ledgerの判定・DB処理とOS操作を分離する。
 - 測定用のtask分類は決定的な独立moduleへ分離し、v1.7の司令塔から再利用できる境界にする。
+- Delivery測定の整形・推定・入力検証は純粋なmeasurement moduleへ分離し、ledgerのDB責務と切り離す。
 
 ### v1.7「タスク司令塔」— 第1〜2週
 
@@ -194,7 +195,37 @@ v3開始条件：
 
 v3は一括実装しない。観測、推奨、限定自動化、複数runnerの順で段階リリースする。
 
-## 8. リリース判定
+## 8. v4構想（未確定）「Portable Philip」
+
+v4では、Philip coreをOS非依存に保ち、OS固有機能を交換可能なadapterとして利用する。
+これは将来構想であり、v2・v3の実測と需要を確認してから正式仕様を決める。
+
+- 索引、Evidence、policy、measurement、schemaは共通coreに置く。
+- ファイル監視、秘密保管、通知、電力・CPU制御、process隔離、OS標準検索は
+  capability contractを満たすOS別adapterへ隔離する。
+- 起動時に利用可能なcapabilityを検出し、未対応機能を安全に`unsupported`として返す。
+- macOS、Windows、Linuxごとに、必要runtimeを同梱したportable artifactを提供する。
+- 管理者権限、system-wide install、自動的な設定変更を原則不要にする。
+- 同一の万能binaryを強制せず、OS別artifactで同じCLI・Local API・JSON schemaを保証する。
+- データ保存先は明示設定でき、標準形式でexport・restoreできるようにする。
+- OS adapterが失敗してもcore、登録repository、既存データを破損しない。
+
+品質維持条件：
+
+- coreの決定的な同一入力・同一出力テストを全OSで共有する。
+- adapter contract testとOS別の実環境回帰テストを通過したcapabilityだけ有効化する。
+- 未対応機能を品質の低い代替処理で装わない。
+- portable版をclean環境から起動し、CLI、Local API、秘密非表示、read-onlyを検証する。
+- 署名、更新、依存物、データ保存先、rollbackをOSごとに検証する。
+
+v4正式化の判断条件：
+
+- 2つ以上のOSで継続利用する実需要がある。
+- OS adapter化による保守費が、重複実装の保守費より小さい。
+- portable配布が通常版と同じ品質gateを通過する。
+- 容量、起動時間、RAM、更新負担がv3の軽量性を損なわない。
+
+## 9. リリース判定
 
 各リリースは次をすべて満たす場合だけ完了とする。
 
