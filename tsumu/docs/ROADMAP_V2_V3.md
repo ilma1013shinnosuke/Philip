@@ -51,6 +51,7 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - macOS通知とlaunchd生成はadapterへ隔離し、Savings Ledgerの判定・DB処理とOS操作を分離する。
 - 測定用のtask分類は決定的な独立moduleへ分離し、v1.7の司令塔から再利用できる境界にする。
 - Delivery測定の整形・推定・入力検証は純粋なmeasurement moduleへ分離し、ledgerのDB責務と切り離す。
+- 測定結果の分類とreport整形は純粋なreporting moduleへ分離し、DB読取と切り離す。
 
 ### v1.7「タスク司令塔」— 第1〜2週
 
