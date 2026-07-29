@@ -1,0 +1,28 @@
+# Credentials and local state
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Generated dependencies and output
+.venv/
+venv/
+node_modules/
+dist/
+build/
+coverage/
+.pytest_cache/
+__pycache__/
+outputs/
+tmp/
+work/
+
+# Logs and caches
+*.log
+.cache/

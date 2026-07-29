@@ -3,7 +3,7 @@
 現在利用中のつむを停止せず、まずv0.3を別仮想環境へインストールする。
 
 ```bash
-cd /Users/shinnosuke/Documents/sumicore-tsumu-v03/tsumu
+cd /Users/shinnosuke/chatGPT/projects/Philip/tsumu
 python3 -m venv .venv
 .venv/bin/pip install .
 .venv/bin/tsumu --version
