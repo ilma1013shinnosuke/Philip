@@ -4,9 +4,10 @@ import json
 import hashlib
 import os
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Any
+
+from .platform_paths import default_state_home
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -295,9 +296,7 @@ def home() -> Path:
     configured = os.environ.get("WORKBENCH_HOME")
     if configured:
         return Path(configured).expanduser().resolve()
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Tsumu"
-    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "tsumu"
+    return default_state_home()
 
 
 def connect() -> sqlite3.Connection:

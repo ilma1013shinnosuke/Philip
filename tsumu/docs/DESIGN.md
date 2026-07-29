@@ -244,6 +244,8 @@ slippage、tax、dataset hash、config/engine versionを保存し、実売買経
 ## 8. 移植性とロードマップ
 
 Python 標準ライブラリと pathlib を中心にし、macOS 固有処理は adapter に隔離する。
+既存state保存先の決定は`platform_paths`へ分離し、macOSの
+`Application Support/Tsumu`とXDGの`tsumu`を互換契約として明示的に維持する。
 実装済みの核は、不変snapshot → snapshot固定search/inspect → 根拠付きContext Pack
 → 差分Pack/cache → Task DAG → ローカル解析 → Plugin → Local APIの順で依存する。
 Windows/Linux ではデータ領域、隔離Runner、resource監視adapterを交換する。
