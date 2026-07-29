@@ -3,12 +3,88 @@ from __future__ import annotations
 import unittest
 
 from local_workbench.savings import (
+    _aggregate as ledger_aggregate,
     _measurement_breakdown as ledger_measurement_breakdown,
+    _sum_known as ledger_sum_known,
 )
-from local_workbench.savings_reporting import measurement_breakdown
+from local_workbench.savings_reporting import (
+    aggregate,
+    measurement_breakdown,
+    sum_known,
+)
 
 
 class SavingsReportingTests(unittest.TestCase):
+    def test_aggregate_keeps_counts_and_unknowns_separate(self):
+        rows = [
+            {
+                "source_kind": "delivery",
+                "state": "acknowledged",
+                "hard": {
+                    "candidate_bytes": 100,
+                    "full_bytes": 100,
+                    "transmitted_bytes": 25,
+                    "reference_fragment_count": 2,
+                    "external": {"total_input_tokens": None},
+                    "workflow": {"request_count": 1},
+                    "quality": {"evidence_coverage": "sufficient"},
+                },
+                "estimated": {
+                    "estimated_saved_input_tokens": 19,
+                    "estimated_total_avoidance_seconds_range": [1.0, 2.0],
+                    "basis": ["suppressed_delivery_bytes"],
+                },
+            },
+            {
+                "source_kind": "delivery",
+                "state": "recorded",
+                "hard": {
+                    "candidate_bytes": 500,
+                    "full_bytes": 500,
+                    "transmitted_bytes": 500,
+                },
+                "estimated": {},
+            },
+            {
+                "source_kind": "run:index",
+                "state": "finished",
+                "hard": {
+                    "repository_reread_bytes_avoided": 400,
+                    "snapshot": {
+                        "reused": True,
+                        "cache_hits": 4,
+                        "publication_avoided": 1,
+                    },
+                },
+                "estimated": {
+                    "estimated_total_avoidance_seconds_range": [3.0, 4.0],
+                    "basis": ["avoided_file_rescan"],
+                },
+            },
+            {
+                "source_kind": "context_pack",
+                "state": "historical",
+                "hard": {
+                    "candidate_bytes": 90,
+                    "transmitted_bytes": 30,
+                },
+                "estimated": {},
+            },
+        ]
+        result = aggregate(rows)
+        self.assertIs(ledger_aggregate, aggregate)
+        self.assertIs(ledger_sum_known, sum_known)
+        self.assertEqual(result["confirmed_delivery_count"], 1)
+        self.assertEqual(result["hard_measured"]["suppressed_bytes"], 75)
+        self.assertEqual(
+            result["hard_measured"]["snapshot_reuse"]["cache_hits"], 4
+        )
+        self.assertEqual(
+            result["estimated"]["estimated_time_saved_seconds_range"],
+            [4.0, 6.0],
+        )
+        self.assertIsNone(sum_known([None, None]))
+
     def test_measurement_breakdown_keeps_legacy_contract(self):
         aggregate = {
             "hard_measured": {
