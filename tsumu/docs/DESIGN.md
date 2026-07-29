@@ -213,6 +213,13 @@ untracked / ignored を区別する。Git がない場所でも動作する。
 将来の承認オブジェクトは `action_id, risk, targets, impact, rollback,
 expires_at, digest` を持ち、UI で署名された一回限り token を発行する。
 
+`git review`はread-onlyを維持したまま、branch、upstream、ahead/behind、作業tree、
+未送信commit内の秘密候補と大容量fileを確認する。remoteは更新せず、判定範囲を
+`local_tracking_ref_only`として明示する。未設定upstream、behind、dirty tree、
+秘密・大容量file、検査失敗、未送信commitなしはblock理由として構造化する。
+Git commandの失敗やtimeoutを空結果と同一視せず、push候補判定は必ず安全側へ倒す。
+このreportはcommit、push、fetchを実行せず、人間による確認と外部操作承認を置換しない。
+
 並列実行によって権限が拡張されることはない。各taskは個別のrisk判定と承認を持ち、
 高危険度taskを複数まとめて一括承認する機能は提供しない。
 

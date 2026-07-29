@@ -477,19 +477,62 @@ def storage(project_name: str, snapshot_id: int | None = None) -> dict[str, Any]
 
 def git_review(root: Path) -> dict[str, Any]:
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    inspection_failures: list[dict[str, str]] = []
 
-    def run(*args: str) -> str:
-        proc = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=10, env=env,
-        )
-        return proc.stdout if proc.returncode == 0 else ""
+    def run(
+        *args: str,
+        required: bool = True,
+        operation: str | None = None,
+    ) -> str:
+        try:
+            proc = subprocess.run(
+                ["git", "--no-optional-locks", "-C", str(root), *args],
+                capture_output=True, text=True, timeout=10, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            if required:
+                inspection_failures.append({
+                    "operation": operation or args[0],
+                    "reason": "timeout",
+                })
+            return ""
+        except (OSError, UnicodeError):
+            if required:
+                inspection_failures.append({
+                    "operation": operation or args[0],
+                    "reason": "execution_failed",
+                })
+            return ""
+        if proc.returncode != 0:
+            if required:
+                inspection_failures.append({
+                    "operation": operation or args[0],
+                    "reason": "command_failed",
+                })
+            return ""
+        return proc.stdout
 
-    status = run("status", "--short").splitlines()
+    status = run("status", "--short", operation="status").splitlines()
+    branch = run("branch", "--show-current", operation="branch").strip()
+    upstream = run(
+        "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}",
+        required=False,
+    ).strip()
+    ahead: int | None = None
+    behind: int | None = None
+    if upstream:
+        counts = run(
+            "rev-list", "--left-right", "--count", f"{upstream}...HEAD",
+            operation="upstream_comparison",
+        ).split()
+        if len(counts) == 2 and all(value.isdigit() for value in counts):
+            behind, ahead = (int(value) for value in counts)
 
     def numstat(*args: str) -> list[dict[str, Any]]:
         output = []
-        for line in run("diff", *args, "--numstat").splitlines()[:200]:
+        for line in run(
+            "diff", *args, "--numstat", operation="diff_numstat",
+        ).splitlines()[:200]:
             parts = line.split("\t")
             if len(parts) == 3:
                 output.append({
@@ -499,18 +542,36 @@ def git_review(root: Path) -> dict[str, Any]:
 
     unstaged = numstat()
     staged = numstat("--cached")
-    tracked = [line for line in run("ls-files").splitlines() if line]
+    tracked = [
+        line
+        for line in run("ls-files", operation="tracked_files").splitlines()
+        if line
+    ]
     untracked = [
-        line for line in run("ls-files", "--others", "--exclude-standard").splitlines() if line
+        line
+        for line in run(
+            "ls-files", "--others", "--exclude-standard",
+            operation="untracked_files",
+        ).splitlines()
+        if line
     ]
     ignored = [
         line for line in run(
-            "ls-files", "--others", "--ignored", "--exclude-standard"
+            "ls-files", "--others", "--ignored", "--exclude-standard",
+            operation="ignored_files",
         ).splitlines() if line
     ]
     secret_findings: list[dict[str, Any]] = []
-    for scope, arguments in (("unstaged", ()), ("staged", ("--cached",))):
-        patch_text = run("diff", *arguments, "--unified=0", "--no-ext-diff")
+    diff_scopes: list[tuple[str, tuple[str, ...]]] = [
+        ("unstaged", ()), ("staged", ("--cached",)),
+    ]
+    if upstream and ahead:
+        diff_scopes.append(("unpushed", (f"{upstream}..HEAD",)))
+    for scope, arguments in diff_scopes:
+        patch_text = run(
+            "diff", *arguments, "--unified=0", "--no-ext-diff",
+            operation=f"{scope}_secret_scan",
+        )
         current_path = ""
         added_line = 0
         for line in patch_text.splitlines():
@@ -537,18 +598,60 @@ def git_review(root: Path) -> dict[str, Any]:
             continue
         if size >= 10 * 1024 * 1024:
             large_untracked.append({"path": rel[:500], "bytes": size})
+    large_unpushed = []
+    if upstream and ahead:
+        unpushed_paths = run(
+            "diff", "--name-only", "-z", "--diff-filter=AM", f"{upstream}..HEAD",
+            operation="unpushed_large_file_scan",
+        ).split("\0")
+        for rel in unpushed_paths:
+            if not rel:
+                continue
+            raw_size = run(
+                "cat-file", "-s", f"HEAD:{rel}", required=False,
+            ).strip()
+            if raw_size.isdigit() and int(raw_size) >= 10 * 1024 * 1024:
+                large_unpushed.append({"path": rel[:500], "bytes": int(raw_size)})
     all_changed = [item["path"] for item in staged + unstaged]
+    push_blockers: list[str] = []
+    if not branch:
+        push_blockers.append("detached_head")
+    if status:
+        push_blockers.append("working_tree_dirty")
+    if secret_findings:
+        push_blockers.append("secret_findings")
+    if large_untracked:
+        push_blockers.append("large_untracked_files")
+    if large_unpushed:
+        push_blockers.append("large_unpushed_files")
+    if inspection_failures:
+        push_blockers.append("git_inspection_failed")
+    if not upstream:
+        push_blockers.append("upstream_missing")
+    elif ahead is None or behind is None:
+        push_blockers.append("upstream_comparison_failed")
+    else:
+        if behind:
+            push_blockers.append("behind_upstream")
+        if not ahead:
+            push_blockers.append("no_unpushed_commits")
     return {
         "read_only": True, "dirty_entries": len(status), "status": status[:50],
+        "branch": branch or None, "upstream": upstream or None,
+        "ahead": ahead, "behind": behind, "remote_refresh_performed": False,
+        "push_readiness_scope": "local_tracking_ref_only",
         "tracked_count": len(tracked), "untracked_count": len(untracked),
         "ignored_count": len(ignored), "untracked_sample": untracked[:50],
         "ignored_sample": ignored[:20], "unstaged": unstaged, "staged": staged,
         "secret_findings": secret_findings[:50],
         "large_untracked": large_untracked[:20],
+        "large_unpushed": large_unpushed[:20],
         "suggested_groups": _commit_groups(all_changed),
         "ownership": "unknown_without_task_provenance",
-        "push_ready": not status and not secret_findings and not large_untracked,
-        "warning": "commit/push are intentionally unavailable",
+        "push_ready": not push_blockers,
+        "push_blockers": push_blockers,
+        "inspection_failures": inspection_failures[:20],
+        "warning": "remote is not refreshed; commit/push are intentionally unavailable",
     }
 
 

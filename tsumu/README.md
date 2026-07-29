@@ -169,6 +169,11 @@ tsumu stocks dataset status --project stocks --json
 tsumu stocks backtest sma_crossover --project stocks --dataset data/prices.csv --json
 ```
 
+`git review`はread-onlyで、現在のbranch、設定済みupstreamに対するahead/behind、
+未送信commit内の秘密候補・大容量file、作業treeの状態を確認する。remoteのfetchは
+行わないため、`push_ready`はlocal tracking refだけに基づく候補判定であり、
+commitやpushを実行しない。Git検査が失敗またはtimeoutした場合は安全側にblockする。
+
 継続タスクでは安定した任意のsession IDを付けます。2回目以降は直前Packを自動で
 差分baseにし、同じcontent hash・行範囲の根拠は本文を再送しません。
 
