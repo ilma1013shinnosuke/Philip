@@ -32,6 +32,22 @@ v1.5 “Themis”では、観測値・推定値・repository比較の参考値�
 固定schemaで分離します。関連testの選択計画、network拒否の隔離実行、短い失敗fingerprint
 も追加し、Philipは検証の実行結果をAIへ渡す前に圧縮します。
 
+v2.0では、Task Contract、代替調査gate、成功結果の完全一致reuse、一方向handoff、
+project競合確認、検証gateを一つのread-only開発制御経路へ統合します。不明、高risk、
+既存代替の採否、project競合はAI handoff前に停止し、会話全文、秘密、生ログを
+保存しません。配布名、CLI、既存保存先と既存DB schemaの互換性を維持します。
+
+代表的なv2入口は次のとおりです。いずれもAIや外部処理を自動開始しません。
+
+```bash
+philip task contract --task "既存moduleの限定修正" \
+  --alternatives-json '[]' --json
+philip reuse report --json
+philip portfolio summarize --states-json '[]' --json
+philip control prepare --task "既存moduleの限定修正" \
+  --alternatives-json '[]' --project-states-json '[]' --json
+```
+
 ## セットアップ
 
 ```bash
@@ -412,6 +428,8 @@ v1.3 “Hermes”への更新は
 [docs/UPGRADE_V13.md](docs/UPGRADE_V13.md)を参照してください。
 v1.4 “Thoth”への更新は
 [docs/UPGRADE_V14.md](docs/UPGRADE_V14.md)を参照してください。
+v2.0への更新とrollbackは
+[docs/UPGRADE_V2.md](docs/UPGRADE_V2.md)を参照してください。
 01_相談・設計と02_実装・検証の共通運用は
 [docs/OPERATIONS.md](docs/OPERATIONS.md)を参照してください。
 v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。

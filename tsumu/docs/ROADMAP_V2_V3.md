@@ -41,6 +41,14 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - 旧データをそのまま読める。
 - 変更前へ戻せる。
 
+実装checkpoint（2026-07-30）：
+
+- platform path、macOS通知、task分類、Savingsの純粋関数、測定、reporting、
+  policy、storage、legacy backfillを独立moduleへ分離した。
+- 公開CLI、schema、旧保存先、旧データbackfillの互換性を維持した。
+- 全test、秘密検査、差分検査、clean-wheelを通過し、v1.6実装条件を満たした。
+- package version更新、commit、release、deploymentは別途人間承認後に行う。
+
 棚卸し基準点：
 
 - 正式CLIは`philip`、`tsumu`・`workbench`と配布名`tsumu-dev-companion`は互換面として維持する。
@@ -54,6 +62,17 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - 測定結果の分類とreport整形は純粋なreporting moduleへ分離し、DB読取と切り離す。
 
 ### v1.7「タスク司令塔」— 第1〜2週
+
+実装checkpoint（2026-07-30）：
+
+- `V1_7_ALTERNATIVE_REVIEW.md`で既存共通部品、標準ライブラリ、外部候補、
+  workflow service、設定変更を比較し、追加依存なしの再利用方針を採用した。
+- 決定的なTask Contract生成と、事実未提示時に新規実装を許可しない代替比較の
+  coreを`task_contract.py`へ追加し、read-only CLI/APIへ統合した。
+- 不明、高risk、既存代替の採用判断が必要な場合は`blocked`を返し、AIや実行処理を
+  起動しない。
+- 同一入力・同一候補の決定性、read-only実行、高risk停止をtestで固定し、v1.7の
+  core完了条件を満たした。実際の外部候補調査と最終採否は人間に残す。
 
 - 依頼を短いTask Contractへ変換する。
 - タスクの種類、危険度、必要Evidence、完了条件を決定する。
@@ -75,6 +94,16 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 
 ### v1.8「再利用基盤」— 第2週
 
+着手checkpoint（2026-07-30）：
+
+- commit、依存、設定、入力hashを必須条件とするfingerprintと、成功・秘密なし・
+  30日以内の完全一致だけを再利用するpolicy coreを`reuse.py`へ追加した。
+- 200MB上限、30日TTL、秘密または不明な内容の即時削除、古い順削除を決定的に
+  計画する。
+- summaryを64KB以下、秘密fieldなし、成功結果だけに限定して加算的DB tableへ保存し、
+  read-only CLI/APIの完全一致確認と容量reportへ統合した。
+- 既存の関連test選択と組み合わせ、削除後再構築可能なv1.8 core条件を満たした。
+
 - 同一調査、Evidence、ログ解析、成功テストをfingerprintで識別する。
 - commit、依存関係、設定、入力hashが一致する場合だけ再利用する。
 - 変更箇所に関連するテストを先に選択する。
@@ -90,6 +119,16 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 - 再利用による品質低下がない。
 
 ### v1.9「AI連携・全体調整」— 第2〜3週
+
+着手checkpoint（2026-07-30）：
+
+- Task Contract、Fact ID、反証、未解決、対象file、禁止操作、検証、次作業、
+  完了条件だけを一方向に渡す`handoff.py`を追加した。
+- 長文かつGemini利用可能時だけGemini一回→Codexとし、利用不能・短文時は
+  Codex単独へ決定的にfallbackする。AI実行や会話保存は行わない。
+- read-only CLI/APIへ統合した。
+- `portfolio.py`で入力済みのproject状態、共有target、同時heavy負荷を決定的に集約し、
+  read-only CLI/APIへ統合した。外部状態の自動取得とGemini利用枠検出は未着手である。
 
 - Geminiは長文整理、分類、比較候補の作成を担当する。
 - Codexは原典確認、実装、テスト、最終検証を担当する。
@@ -108,6 +147,20 @@ Philipは人間との会話を置き換えない。各プロジェクトのチ�
 ### v2.0「開発制御基盤」— 第3週
 
 v1.6〜v1.9を安定した一つの経路として統合する。
+
+実装checkpoint（2026-07-30）：
+
+- `development_control.py`でTask Contract、代替調査gate、再利用、project競合、
+  AI handoffを一つのread-only prepare経路へ統合した。
+- 不明、高risk、既存代替の採否、project競合はhandoff前に停止する。再利用可能な
+  成功summaryがある場合はAI handoffを作らない。
+- finalize経路はtest、acceptance criteria、差分、秘密検査の全成功とSavings
+  measurement IDを要求し、失敗をDONEとして扱わない。
+- read-only CLI/API、全test、秘密検査、差分検査、clean-wheelを通過し、
+  v2ローカル実装条件を満たした。
+- package versionは`2.0.0`へ更新済み。commit、push、release、sanctum実機検証、
+  外部provider接続は別途承認・外部状態確認後に行う。
+- `UPGRADE_V2.md`に加算schema、隔離検証、公開停止条件、v1.5へのrollbackを記録した。
 
 ```text
 人間の依頼
@@ -164,6 +217,30 @@ Xcode、Android Studio、Blenderなど外部ツールの容量とRAMは別に扱
 ## 6. v2.x「適用範囲の拡張」
 
 v2を通常開発で使用しながら、必要になったものだけ追加する。
+
+### v2.1「ストレージ保守」
+
+優先着手項目（2026-07-30）：
+
+- Philip管理領域全体、DB、WAL、cache、snapshot、content blobを分類して容量監視する。
+- 通常時、警告時、上限接近時を分け、500MB目安と内訳、増加量、削除候補を短く報告する。
+- 期限切れdelivery、30日超のreuse cache、再構築可能な派生cacheを安全な順序で自動削除する。
+- current snapshot、rollbackに必要な直近snapshot、Evidence・Deliveryから参照中のsnapshotは
+  保護し、supersededかつ未参照のsnapshotだけを整理する。
+- content blobは全参照tableを確認し、未参照であることを証明できる場合だけ削除する。
+- 自動保守前にDB integrity、対象件数、回収見込み、保護対象を確認し、失敗時はtransactionを
+  rollbackする。
+- 定期保守は低負荷・単一実行とし、AI、repository再索引、network、外部送信を開始しない。
+- dry-run、明示実行、定期実行を分離し、削除件数、回収bytes、残容量、未処理理由を記録する。
+- `VACUUM`等の重い処理は通常削除と分離し、十分な空き容量と明示承認がある場合だけ行う。
+
+完了条件：
+
+- 通常利用で管理領域が500MB目安を継続的に超えない。
+- current・rollback・参照中snapshotと既存Evidenceを破損しない。
+- 削除後も派生cacheをrepositoryへ書き込まず再構築できる。
+- 同時実行、途中失敗、古いDB、WAL使用中でも安全側に停止する。
+- 全test、秘密検査、差分検査、clean-wheel、旧データ互換、rollback確認が成功する。
 
 - iOS/Xcode adapter
 - Android/Gradle adapter

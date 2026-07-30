@@ -48,7 +48,7 @@ class WheelPackagingTests(unittest.TestCase):
             )
             self.assertTrue(wheel.is_file())
             self.assertEqual(
-                wheel.name, "tsumu_dev_companion-1.5.0-py3-none-any.whl"
+                wheel.name, "tsumu_dev_companion-2.0.0-py3-none-any.whl"
             )
             with zipfile.ZipFile(wheel) as archive:
                 names = set(archive.namelist())

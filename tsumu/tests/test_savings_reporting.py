@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 from local_workbench.savings import (
@@ -9,12 +10,50 @@ from local_workbench.savings import (
 )
 from local_workbench.savings_reporting import (
     aggregate,
+    counterfactual,
     measurement_breakdown,
     sum_known,
 )
 
 
 class SavingsReportingTests(unittest.TestCase):
+    def test_counterfactual_requires_quality_preserving_pair(self):
+        digest = "a" * 32
+        rows = [
+            {
+                "project": "demo",
+                "started_at": "2026-07-01T00:00:00Z",
+                "summary_json": json.dumps({
+                    "task_contract_digest": digest,
+                    "route": "without_tsumu",
+                    "total_input_tokens": 1000,
+                    "total_output_tokens": 200,
+                    "elapsed_seconds": 100,
+                    "quality_score": .9,
+                }),
+            },
+            {
+                "project": "demo",
+                "started_at": "2026-07-01T00:00:01Z",
+                "summary_json": json.dumps({
+                    "task_contract_digest": digest,
+                    "route": "philip_v14",
+                    "total_input_tokens": 400,
+                    "total_output_tokens": 100,
+                    "elapsed_seconds": 40,
+                    "tests_passed": True,
+                    "acceptance_criteria_passed": True,
+                    "quality_score": .9,
+                }),
+            },
+        ]
+        result = counterfactual(rows)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result["verified_actual_tokens_saved"], 700)
+        self.assertEqual(result["verified_actual_elapsed_seconds_saved"], 60)
+        self.assertEqual(result["quality_verified_comparison_count"], 1)
+
     def test_aggregate_keeps_counts_and_unknowns_separate(self):
         rows = [
             {

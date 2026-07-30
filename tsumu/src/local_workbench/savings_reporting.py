@@ -1,10 +1,11 @@
 """Pure report shaping for the Philip savings ledger."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from .savings_measurement import TIME_ESTIMATOR, TOKEN_ESTIMATOR
-from .savings_primitives import _nonnegative_int
+from .savings_primitives import _json, _nonnegative_int, _parse_time
 
 CONFIRMED_STATES = {"acknowledged", "finished"}
 
@@ -12,6 +13,156 @@ CONFIRMED_STATES = {"acknowledged", "finished"}
 def sum_known(values: list[Any]) -> int | float | None:
     present = [value for value in values if value is not None]
     return sum(present) if present else None
+
+
+def counterfactual(
+    rows: list[Any],
+    *,
+    since: datetime | None = None,
+) -> dict[str, Any] | None:
+    groups: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for row in rows:
+        if since is not None:
+            started = _parse_time(row["started_at"])
+            if started is None or started < since:
+                continue
+        record = _json(row["summary_json"])
+        digest = record.get("task_contract_digest")
+        route = record.get("route")
+        if not digest or not route:
+            continue
+        key = (str(row["project"]), str(digest))
+        groups.setdefault(key, {}).setdefault(str(route), record)
+    comparisons = []
+    for (project_name, digest), routes in groups.items():
+        if "without_tsumu" not in routes or len(routes) < 2:
+            continue
+        values = {
+            route: {
+                "total_input_tokens": record.get("total_input_tokens"),
+                "total_output_tokens": record.get("total_output_tokens"),
+                "elapsed_seconds": record.get("elapsed_seconds"),
+            }
+            for route, record in sorted(routes.items())
+        }
+        target_route = next(
+            (
+                candidate
+                for candidate in (
+                    "philip_v14", "philip_v13", "philip_v1",
+                    "tsumu_v04", "tsumu_v03",
+                )
+                if candidate in values
+            ),
+            sorted(
+                route for route in values if route != "without_tsumu"
+            )[-1],
+        )
+        baseline = values["without_tsumu"]
+        target = values[target_route]
+        baseline_record = routes["without_tsumu"]
+        target_record = routes[target_route]
+        target_passed = (
+            target_record.get("tests_passed") is True
+            and target_record.get("acceptance_criteria_passed") is True
+        )
+        baseline_quality = target_quality = None
+        try:
+            if baseline_record.get("quality_score") is not None:
+                baseline_quality = float(baseline_record["quality_score"])
+            if target_record.get("quality_score") is not None:
+                target_quality = float(target_record["quality_score"])
+        except (TypeError, ValueError):
+            baseline_quality = target_quality = None
+        quality_not_lower = (
+            target_quality >= baseline_quality
+            if baseline_quality is not None and target_quality is not None
+            else True
+        )
+        quality_verified = target_passed and quality_not_lower
+        elapsed_saved = (
+            float(baseline["elapsed_seconds"]) - float(target["elapsed_seconds"])
+            if baseline["elapsed_seconds"] is not None
+            and target["elapsed_seconds"] is not None else None
+        )
+        baseline_tokens = (
+            int(baseline["total_input_tokens"])
+            + int(baseline["total_output_tokens"])
+            if baseline["total_input_tokens"] is not None
+            and baseline["total_output_tokens"] is not None else None
+        )
+        target_tokens = (
+            int(target["total_input_tokens"])
+            + int(target["total_output_tokens"])
+            if target["total_input_tokens"] is not None
+            and target["total_output_tokens"] is not None else None
+        )
+        comparisons.append({
+            "project": project_name,
+            "task_contract_digest": digest,
+            "route_count": len(values),
+            "routes": values,
+            "baseline_route": "without_tsumu",
+            "target_route": target_route,
+            "actual_elapsed_seconds_saved": elapsed_saved,
+            "actual_input_tokens_saved": (
+                int(baseline["total_input_tokens"])
+                - int(target["total_input_tokens"])
+                if baseline["total_input_tokens"] is not None
+                and target["total_input_tokens"] is not None else None
+            ),
+            "actual_output_tokens_saved": (
+                int(baseline["total_output_tokens"])
+                - int(target["total_output_tokens"])
+                if baseline["total_output_tokens"] is not None
+                and target["total_output_tokens"] is not None else None
+            ),
+            "actual_tokens_saved": (
+                baseline_tokens - target_tokens
+                if baseline_tokens is not None and target_tokens is not None
+                else None
+            ),
+            "quality_verified": quality_verified,
+            "quality_verification": {
+                "tests_passed": target_record.get("tests_passed"),
+                "acceptance_criteria_passed":
+                    target_record.get("acceptance_criteria_passed"),
+                "baseline_quality_score": baseline_quality,
+                "target_quality_score": target_quality,
+                "quality_not_lower": quality_not_lower,
+            },
+            "source": "same_task_contract_actual_experiments",
+        })
+    if not comparisons:
+        return None
+    return {
+        "comparison_count": len(comparisons),
+        "comparisons": comparisons,
+        "actual_elapsed_seconds_saved": sum_known([
+            item["actual_elapsed_seconds_saved"] for item in comparisons
+        ]),
+        "actual_input_tokens_saved": sum_known([
+            item["actual_input_tokens_saved"] for item in comparisons
+        ]),
+        "actual_output_tokens_saved": sum_known([
+            item["actual_output_tokens_saved"] for item in comparisons
+        ]),
+        "actual_tokens_saved": sum_known([
+            item["actual_tokens_saved"] for item in comparisons
+        ]),
+        "quality_verified_comparison_count": sum(
+            item["quality_verified"] for item in comparisons
+        ),
+        "verified_actual_elapsed_seconds_saved": sum_known([
+            item["actual_elapsed_seconds_saved"]
+            for item in comparisons if item["quality_verified"]
+        ]),
+        "verified_actual_tokens_saved": sum_known([
+            item["actual_tokens_saved"]
+            for item in comparisons if item["quality_verified"]
+        ]),
+        "estimated_values_included": False,
+    }
 
 
 def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:

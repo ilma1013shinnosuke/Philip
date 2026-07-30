@@ -281,6 +281,19 @@ CREATE TABLE IF NOT EXISTS improvement_cycles (
   notification_acknowledged_at TEXT,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reuse_results (
+  fingerprint TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  conditions_json TEXT NOT NULL,
+  summary_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status='success'),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),
+  contains_sensitive_data INTEGER NOT NULL DEFAULT 0
+    CHECK(contains_sensitive_data=0),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reuse_results_created
+  ON reuse_results(created_at);
 """
 
 

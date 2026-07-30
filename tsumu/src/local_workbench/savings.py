@@ -15,6 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from .macos_notifications import install_schedule, send_notification
+from .savings_backfill import (
+    backfill_all_savings,
+    backfill_savings,
+)
 from .savings_measurement import (
     EXTERNAL_FIELDS,
     TIME_ESTIMATOR,
@@ -34,13 +38,15 @@ from .savings_primitives import (
     _parse_time,
     _utcnow,
 )
+from .savings_policy import release_gate as _release_gate
 from .savings_reporting import (
     CONFIRMED_STATES,
     aggregate as _aggregate,
+    counterfactual as _counterfactual_report,
     measurement_breakdown as _measurement_breakdown,
     sum_known as _sum_known,
 )
-from .store import connect
+from . import savings_storage
 from .task_classification import classify_task
 
 # The legacy names (``hard_measured`` and ``counterfactual``) remain in the
@@ -106,46 +112,29 @@ def record_prepare_measurement(
         },
         "evidence_content_stored": False,
     }
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            """UPDATE savings_measurements
-               SET state='expired',closed_at=COALESCE(closed_at,expires_at)
-               WHERE project=? AND state='open'
-                 AND datetime(expires_at)<=datetime(?)""",
-            (project, now),
+    with savings_storage.transaction(immediate=True) as db:
+        savings_storage.expire_open(db, project, now)
+        existing = savings_storage.delivery_measurement(
+            db, project, delivery_id
         )
-        existing = db.execute(
-            """SELECT * FROM savings_measurements
-               WHERE project=? AND source_kind='delivery' AND source_id=?""",
-            (project, delivery_id),
-        ).fetchone()
         if existing is not None:
             hard = _merge_prepare_attempt(
                 _json(existing["hard_measured_json"]), hard
             )
             estimated = _estimated_from_hard(hard, include_snapshot=False)
-            db.execute(
-                """UPDATE savings_measurements
-                   SET hard_measured_json=?,estimated_json=?
-                   WHERE measurement_id=?""",
-                (
-                    json.dumps(hard, separators=(",", ":")),
-                    json.dumps(estimated, separators=(",", ":")),
-                    existing["measurement_id"],
-                ),
+            savings_storage.update_prepare(
+                db,
+                existing["measurement_id"],
+                json.dumps(hard, separators=(",", ":")),
+                json.dumps(estimated, separators=(",", ":")),
             )
             measurement_id = existing["measurement_id"]
             state = existing["state"]
         else:
             state = "open"
             estimated = _estimated_from_hard(hard, include_snapshot=False)
-            db.execute(
-                """INSERT INTO savings_measurements(
-                   measurement_id,project,source_kind,source_id,delivery_id,
-                   receiver_id,route,task_class,task_digest,state,started_at,
-                   expires_at,hard_measured_json,estimated_json,provenance_json)
-                   VALUES(?,?,'delivery',?,?,?,?,?,?,?,?,?,?,?,?)""",
+            savings_storage.insert_prepare(
+                db,
                 (
                     measurement_id,
                     project,
@@ -207,17 +196,13 @@ def _finish_row(
         provenance["external_hard_measured"] = {
             field: "caller_reported" for field in sorted(external)
         }
-    db.execute(
-        """UPDATE savings_measurements
-           SET state=?,closed_at=?,hard_measured_json=?,provenance_json=?
-           WHERE measurement_id=?""",
-        (
-            state,
-            closed_at,
-            json.dumps(hard, separators=(",", ":")),
-            json.dumps(provenance, separators=(",", ":")),
-            row["measurement_id"],
-        ),
+    savings_storage.update_finished(
+        db,
+        row["measurement_id"],
+        state,
+        closed_at,
+        json.dumps(hard, separators=(",", ":")),
+        json.dumps(provenance, separators=(",", ":")),
     )
     return {
         "schema_version": SCHEMA_VERSION,
@@ -240,13 +225,10 @@ def finish_measurement(
         raise ValueError("invalid savings completion state")
     external = _validated_external(values)
     backfill_savings(project)
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            """SELECT * FROM savings_measurements
-               WHERE project=? AND (measurement_id=? OR delivery_id=?)""",
-            (project, identifier, identifier),
-        ).fetchone()
+    with savings_storage.transaction(immediate=True) as db:
+        row = savings_storage.measurement_for_finish(
+            db, project, identifier
+        )
         if row is None:
             raise ValueError("unknown savings measurement")
         if row["state"] == "expired":
@@ -272,352 +254,6 @@ def acknowledge_measurement(
         raise
 
 
-def _insert_backfill(
-    db: Any,
-    *,
-    project: str,
-    source_kind: str,
-    source_id: str,
-    delivery_id: str | None,
-    receiver_id: str | None,
-    route: str,
-    task_class: str,
-    task_digest: str | None,
-    state: str,
-    started_at: str,
-    closed_at: str | None,
-    expires_at: str | None,
-    hard: dict[str, Any],
-    provenance: dict[str, Any],
-    include_snapshot_estimate: bool,
-) -> bool:
-    measurement_id = _measurement_id(project, source_kind, source_id)
-    cursor = db.execute(
-        """INSERT OR IGNORE INTO savings_measurements(
-           measurement_id,project,source_kind,source_id,delivery_id,receiver_id,
-           route,task_class,task_digest,state,started_at,closed_at,expires_at,
-           hard_measured_json,estimated_json,provenance_json)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (
-            measurement_id,
-            project,
-            source_kind,
-            source_id,
-            delivery_id,
-            receiver_id,
-            route,
-            task_class,
-            task_digest,
-            state,
-            started_at,
-            closed_at,
-            expires_at,
-            json.dumps(hard, separators=(",", ":")),
-            json.dumps(
-                _estimated_from_hard(
-                    hard, include_snapshot=include_snapshot_estimate
-                ),
-                separators=(",", ":"),
-            ),
-            json.dumps(provenance, separators=(",", ":")),
-        ),
-    )
-    return bool(cursor.rowcount)
-
-
-def backfill_savings(project: str) -> dict[str, int]:
-    now = _utcnow()
-    counts = {"deliveries": 0, "context_packs": 0, "runs": 0}
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            """UPDATE evidence_deliveries SET state='expired'
-               WHERE project=? AND state='prepared'
-                 AND datetime(expires_at)<=datetime(?)""",
-            (project, _iso(now)),
-        )
-        db.execute(
-            """UPDATE savings_measurements
-               SET state='expired',closed_at=COALESCE(closed_at,expires_at)
-               WHERE project=? AND state='open'
-                 AND datetime(expires_at)<=datetime(?)""",
-            (project, _iso(now)),
-        )
-        deliveries = db.execute(
-            """SELECT d.*,p.task_digest,p.payload_json AS proof_payload
-               FROM evidence_deliveries d
-               LEFT JOIN proof_bundles p
-                 ON p.proof_bundle_id=d.proof_bundle_id
-               LEFT JOIN savings_measurements sm
-                 ON sm.project=d.project
-                AND sm.source_kind='delivery'
-                AND sm.source_id=d.delivery_id
-               WHERE d.project=?
-                 AND (
-                   sm.measurement_id IS NULL
-                   OR (
-                     sm.state='open'
-                     AND d.state IN ('acknowledged','expired')
-                   )
-                 )
-               ORDER BY d.created_at""",
-            (project,),
-        ).fetchall()
-        for row in deliveries:
-            payload = _json(row["payload_json"])
-            proof = _json(row["proof_payload"])
-            task = str((proof.get("task_contract") or {}).get("task") or "")
-            hard = _delivery_hard(
-                payload,
-                proof=proof,
-                local_runtime_ms=None,
-                index_result=None,
-            )
-            state = (
-                "acknowledged" if row["state"] == "acknowledged"
-                else "expired" if row["state"] == "expired"
-                else "open"
-            )
-            if state == "acknowledged" and row["acknowledged_at"]:
-                created = _parse_time(row["created_at"])
-                acknowledged = _parse_time(row["acknowledged_at"])
-                if created is not None and acknowledged is not None:
-                    hard["prepare_to_close_wall_seconds"] = round(
-                        max(0.0, (acknowledged - created).total_seconds()),
-                        3,
-                    )
-            inserted = _insert_backfill(
-                db,
-                project=project,
-                source_kind="delivery",
-                source_id=row["delivery_id"],
-                delivery_id=row["delivery_id"],
-                receiver_id=row["receiver_id"],
-                route="philip_v13",
-                task_class=classify_task(task) if task else "unknown",
-                task_digest=row["task_digest"],
-                state=state,
-                started_at=_normalized_time(row["created_at"]),
-                closed_at=(
-                    _normalized_time(row["acknowledged_at"])
-                    if row["acknowledged_at"] else
-                    _normalized_time(row["expires_at"])
-                    if state == "expired" else None
-                ),
-                expires_at=_normalized_time(row["expires_at"]),
-                hard=hard,
-                provenance={
-                    "origin": "backfill_delivery",
-                    "hard_measured": {
-                        "delivery_bytes":
-                            "evidence_deliveries.payload_json.metrics",
-                        "acknowledgement":
-                            "evidence_deliveries.state",
-                        "local_runtime_ms": None,
-                    },
-                    "estimated": {"tokens": TOKEN_ESTIMATOR,
-                                  "time": TIME_ESTIMATOR},
-                    "evidence_content_stored": False,
-                },
-                include_snapshot_estimate=False,
-            )
-            counts["deliveries"] += int(inserted)
-            if not inserted and state in {"acknowledged", "expired"}:
-                db.execute(
-                    """UPDATE savings_measurements
-                       SET state=?,closed_at=COALESCE(closed_at,?)
-                       WHERE project=? AND source_kind='delivery'
-                         AND source_id=? AND state='open'""",
-                    (
-                        state,
-                        _normalized_time(
-                            row["acknowledged_at"] or row["expires_at"]
-                        ),
-                        project,
-                        row["delivery_id"],
-                    ),
-                )
-        packs = db.execute(
-            """SELECT cp.* FROM context_packs cp
-               LEFT JOIN savings_measurements sm
-                 ON sm.project=cp.project
-                AND sm.source_kind='context_pack'
-                AND sm.source_id=cp.pack_id
-               WHERE cp.project=? AND sm.measurement_id IS NULL
-               ORDER BY cp.created_at""",
-            (project,),
-        ).fetchall()
-        for row in packs:
-            candidate = _nonnegative_int(row["candidate_bytes"])
-            transmitted = _nonnegative_int(row["transmitted_bytes"])
-            hard = {
-                "measurement_scope": "legacy_context_pack_generated",
-                "candidate_bytes": candidate,
-                "full_bytes": candidate,
-                "selected_bytes": _nonnegative_int(row["selected_bytes"]),
-                "transmitted_bytes": transmitted,
-                "suppressed_bytes": (
-                    max(0, candidate - transmitted)
-                    if candidate is not None and transmitted is not None
-                    else None
-                ),
-                "full_fragment_count": None,
-                "patch_fragment_count": None,
-                "reference_fragment_count": None,
-                "local_runtime_ms": None,
-                "workflow": {
-                    "request_count": None,
-                    "followup_count": None,
-                    "rework_count": None,
-                },
-                "quality": {
-                    "tests_passed": None,
-                    "acceptance_criteria_passed": None,
-                },
-                "external": {
-                    field: None for field in sorted(EXTERNAL_FIELDS)
-                },
-            }
-            counts["context_packs"] += int(_insert_backfill(
-                db,
-                project=project,
-                source_kind="context_pack",
-                source_id=row["pack_id"],
-                delivery_id=None,
-                receiver_id=None,
-                route="legacy_context_pack",
-                task_class=classify_task(row["question"]),
-                task_digest=_digest(row["question"]),
-                state="historical",
-                started_at=_normalized_time(row["created_at"]),
-                closed_at=_normalized_time(row["created_at"]),
-                expires_at=None,
-                hard=hard,
-                provenance={
-                    "origin": "backfill_context_pack",
-                    "confirmation": None,
-                    "hard_measured": {
-                        "bytes": "context_packs columns",
-                        "actual_ai_tokens": None,
-                        "actual_wall_time": None,
-                    },
-                    "estimated": {"tokens": TOKEN_ESTIMATOR,
-                                  "time": TIME_ESTIMATOR},
-                    "evidence_content_stored": False,
-                },
-                include_snapshot_estimate=False,
-            ))
-        runs = db.execute(
-            """SELECT r.id,r.kind,r.started_at,r.duration_ms,r.summary_json
-               FROM runs r
-               LEFT JOIN savings_measurements sm
-                 ON sm.project=r.project
-                AND sm.source_kind=('run:' || r.kind)
-                AND sm.source_id=CAST(r.id AS TEXT)
-               WHERE r.project=? AND r.kind IN
-                 ('index','context_followup','verification')
-                 AND sm.measurement_id IS NULL
-               ORDER BY r.id""",
-            (project,),
-        ).fetchall()
-        for row in runs:
-            summary = _json(row["summary_json"])
-            hard: dict[str, Any] = {
-                "measurement_scope": "legacy_local_run",
-                "candidate_bytes": None,
-                "full_bytes": None,
-                "transmitted_bytes": None,
-                "suppressed_bytes": None,
-                "local_runtime_ms": _nonnegative_int(row["duration_ms"]),
-                "workflow": {
-                    "request_count": None,
-                    "followup_count": (
-                        1 if row["kind"] == "context_followup" else None
-                    ),
-                    "rework_count": None,
-                },
-                "quality": {
-                    "tests_passed": (
-                        bool(summary.get("passed"))
-                        if row["kind"] == "verification"
-                        and "passed" in summary else None
-                    ),
-                    "acceptance_criteria_passed": None,
-                },
-                "external": {
-                    field: None for field in sorted(EXTERNAL_FIELDS)
-                },
-            }
-            if row["kind"] == "index":
-                hard["snapshot"] = {
-                    "reused": (
-                        bool(summary.get("snapshot_reused"))
-                        if "snapshot_reused" in summary else None
-                    ),
-                    "cache_hits": _nonnegative_int(
-                        summary.get("cache_hits")
-                    ),
-                    "files_scanned": _nonnegative_int(
-                        summary.get("files_scanned")
-                    ),
-                    "publication_avoided": _nonnegative_int(
-                        summary.get("publication_avoided")
-                    ),
-                }
-                # ``bytes_reused`` is an observed local quantity.  Its token
-                # conversion is deliberately reported only in ``potential``.
-                hard["repository_reread_bytes_avoided"] = (
-                    _nonnegative_int(summary.get("bytes_reused"))
-                )
-            counts["runs"] += int(_insert_backfill(
-                db,
-                project=project,
-                source_kind=f"run:{row['kind']}",
-                source_id=str(row["id"]),
-                delivery_id=None,
-                receiver_id=None,
-                route="legacy_local",
-                task_class=(
-                    "indexing" if row["kind"] == "index"
-                    else "testing" if row["kind"] == "verification"
-                    else "followup"
-                ),
-                task_digest=None,
-                state="historical",
-                started_at=_normalized_time(row["started_at"]),
-                closed_at=_normalized_time(row["started_at"]),
-                expires_at=None,
-                hard=hard,
-                provenance={
-                    "origin": "backfill_run",
-                    "run_kind": row["kind"],
-                    "hard_measured": {
-                        "local_runtime_ms": "runs.duration_ms",
-                        "summary_fields": "runs.summary_json",
-                    },
-                    "estimated": {
-                        "tokens": TOKEN_ESTIMATOR,
-                        "time": TIME_ESTIMATOR,
-                    },
-                    "evidence_content_stored": False,
-                },
-                include_snapshot_estimate=row["kind"] == "index",
-            ))
-    return counts
-
-
-def backfill_all_savings() -> dict[str, dict[str, int]]:
-    with connect() as db:
-        projects = [
-            row["name"]
-            for row in db.execute(
-                "SELECT name FROM projects ORDER BY name"
-            ).fetchall()
-        ]
-    return {
-        project: backfill_savings(project) for project in projects
-    }
-
 
 def record_investment(
     project: str, values: dict[str, Any]
@@ -641,24 +277,10 @@ def record_investment(
     if development_hours is None and development_cost is None:
         raise ValueError("development_hours or development_cost is required")
     updated_at = _iso(_utcnow())
-    with connect() as db:
-        db.execute(
-            """INSERT INTO savings_investments(
-               project,development_hours,development_cost,currency,
-               labor_value_per_hour,source,updated_at)
-               VALUES(?,?,?,?,?,?,?)
-               ON CONFLICT(project) DO UPDATE SET
-                 development_hours=excluded.development_hours,
-                 development_cost=excluded.development_cost,
-                 currency=excluded.currency,
-                 labor_value_per_hour=excluded.labor_value_per_hour,
-                 source=excluded.source,
-                 updated_at=excluded.updated_at""",
-            (
-                project, development_hours, development_cost, currency,
-                labor_value, source, updated_at,
-            ),
-        )
+    savings_storage.upsert_investment((
+        project, development_hours, development_cost, currency,
+        labor_value, source, updated_at,
+    ))
     return {
         "schema_version": SCHEMA_VERSION,
         "project": project,
@@ -676,161 +298,9 @@ def _counterfactual(
     *,
     since: datetime | None = None,
 ) -> dict[str, Any] | None:
-    with connect() as db:
-        if project is None:
-            rows = db.execute(
-                """SELECT project,started_at,summary_json FROM runs
-                   WHERE kind='experiment' ORDER BY id DESC"""
-            ).fetchall()
-        else:
-            rows = db.execute(
-                """SELECT project,started_at,summary_json FROM runs
-                   WHERE project=? AND kind='experiment' ORDER BY id DESC""",
-                (project,),
-            ).fetchall()
-    groups: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
-    for row in rows:
-        if since is not None:
-            started = _parse_time(row["started_at"])
-            if started is None or started < since:
-                continue
-        record = _json(row["summary_json"])
-        digest = record.get("task_contract_digest")
-        route = record.get("route")
-        if not digest or not route:
-            continue
-        key = (str(row["project"]), str(digest))
-        groups.setdefault(key, {}).setdefault(str(route), record)
-    comparisons = []
-    for (project_name, digest), routes in groups.items():
-        if "without_tsumu" not in routes or len(routes) < 2:
-            continue
-        values = {
-            route: {
-                "total_input_tokens": record.get("total_input_tokens"),
-                "total_output_tokens": record.get("total_output_tokens"),
-                "elapsed_seconds": record.get("elapsed_seconds"),
-            }
-            for route, record in sorted(routes.items())
-        }
-        target_route = next(
-            (
-                candidate
-                for candidate in (
-                    "philip_v14", "philip_v13", "philip_v1",
-                    "tsumu_v04", "tsumu_v03",
-                )
-                if candidate in values
-            ),
-            sorted(
-                route for route in values if route != "without_tsumu"
-            )[-1],
-        )
-        baseline = values["without_tsumu"]
-        target = values[target_route]
-        baseline_record = routes["without_tsumu"]
-        target_record = routes[target_route]
-        target_passed = (
-            target_record.get("tests_passed") is True
-            and target_record.get("acceptance_criteria_passed") is True
-        )
-        baseline_quality = target_quality = None
-        try:
-            if baseline_record.get("quality_score") is not None:
-                baseline_quality = float(baseline_record["quality_score"])
-            if target_record.get("quality_score") is not None:
-                target_quality = float(target_record["quality_score"])
-        except (TypeError, ValueError):
-            baseline_quality = target_quality = None
-        quality_not_lower = (
-            target_quality >= baseline_quality
-            if baseline_quality is not None and target_quality is not None
-            else True
-        )
-        quality_verified = target_passed and quality_not_lower
-        elapsed_saved = (
-            float(baseline["elapsed_seconds"]) - float(target["elapsed_seconds"])
-            if baseline["elapsed_seconds"] is not None
-            and target["elapsed_seconds"] is not None else None
-        )
-        baseline_tokens = (
-            int(baseline["total_input_tokens"])
-            + int(baseline["total_output_tokens"])
-            if baseline["total_input_tokens"] is not None
-            and baseline["total_output_tokens"] is not None else None
-        )
-        target_tokens = (
-            int(target["total_input_tokens"])
-            + int(target["total_output_tokens"])
-            if target["total_input_tokens"] is not None
-            and target["total_output_tokens"] is not None else None
-        )
-        comparisons.append({
-            "project": project_name,
-            "task_contract_digest": digest,
-            "route_count": len(values),
-            "routes": values,
-            "baseline_route": "without_tsumu",
-            "target_route": target_route,
-            "actual_elapsed_seconds_saved": elapsed_saved,
-            "actual_input_tokens_saved": (
-                int(baseline["total_input_tokens"])
-                - int(target["total_input_tokens"])
-                if baseline["total_input_tokens"] is not None
-                and target["total_input_tokens"] is not None else None
-            ),
-            "actual_output_tokens_saved": (
-                int(baseline["total_output_tokens"])
-                - int(target["total_output_tokens"])
-                if baseline["total_output_tokens"] is not None
-                and target["total_output_tokens"] is not None else None
-            ),
-            "actual_tokens_saved": (
-                baseline_tokens - target_tokens
-                if baseline_tokens is not None and target_tokens is not None
-                else None
-            ),
-            "quality_verified": quality_verified,
-            "quality_verification": {
-                "tests_passed": target_record.get("tests_passed"),
-                "acceptance_criteria_passed":
-                    target_record.get("acceptance_criteria_passed"),
-                "baseline_quality_score": baseline_quality,
-                "target_quality_score": target_quality,
-                "quality_not_lower": quality_not_lower,
-            },
-            "source": "same_task_contract_actual_experiments",
-        })
-    if not comparisons:
-        return None
-    return {
-        "comparison_count": len(comparisons),
-        "comparisons": comparisons,
-        "actual_elapsed_seconds_saved": _sum_known([
-            item["actual_elapsed_seconds_saved"] for item in comparisons
-        ]),
-        "actual_input_tokens_saved": _sum_known([
-            item["actual_input_tokens_saved"] for item in comparisons
-        ]),
-        "actual_output_tokens_saved": _sum_known([
-            item["actual_output_tokens_saved"] for item in comparisons
-        ]),
-        "actual_tokens_saved": _sum_known([
-            item["actual_tokens_saved"] for item in comparisons
-        ]),
-        "quality_verified_comparison_count": sum(
-            item["quality_verified"] for item in comparisons
-        ),
-        "verified_actual_elapsed_seconds_saved": _sum_known([
-            item["actual_elapsed_seconds_saved"]
-            for item in comparisons if item["quality_verified"]
-        ]),
-        "verified_actual_tokens_saved": _sum_known([
-            item["actual_tokens_saved"]
-            for item in comparisons if item["quality_verified"]
-        ]),
-        "estimated_values_included": False,
-    }
+    return _counterfactual_report(
+        savings_storage.experiment_runs(project), since=since
+    )
 
 
 def configure_cycle(
@@ -866,262 +336,31 @@ def configure_cycle(
     # SQLite run timestamps have one-second precision. Align the cycle boundary
     # so experiments recorded in the same second are not incorrectly excluded.
     started_at = _iso(now_time.replace(microsecond=0))
-    with connect() as db:
-        db.execute(
-            """INSERT INTO improvement_cycles(
-               cycle_id,version,codename,state,development_tokens,
-               development_seconds,token_multiplier,time_multiplier,
-               started_at,updated_at)
-               VALUES(?,?,?,'active',?,?,?,?,?,?)
-               ON CONFLICT(version) DO UPDATE SET
-                 codename=excluded.codename,
-                 development_tokens=excluded.development_tokens,
-                 development_seconds=excluded.development_seconds,
-                 token_multiplier=excluded.token_multiplier,
-                 time_multiplier=excluded.time_multiplier,
-                 state='active',
-                 eligible_at=NULL,
-                 notified_at=NULL,
-                 notification_acknowledged_at=NULL,
-                 updated_at=excluded.updated_at""",
-            (
-                cycle_id, version, codename, tokens, seconds,
-                token_factor, time_factor, started_at, now,
-            ),
-        )
+    savings_storage.configure_cycle((
+        cycle_id, version, codename, tokens, seconds,
+        token_factor, time_factor, started_at, now,
+    ))
     return cycle_status(version=version)
 
 
 def _ensure_current_cycle() -> None:
-    with connect() as db:
-        current_exists = db.execute(
-            "SELECT 1 FROM improvement_cycles WHERE version=?",
-            (CURRENT_CYCLE["version"],),
-        ).fetchone()
-        active_exists = db.execute(
-            """SELECT 1 FROM improvement_cycles
-               WHERE state='active' ORDER BY updated_at DESC LIMIT 1"""
-        ).fetchone()
-    if current_exists is None and active_exists is None:
+    with savings_storage.transaction() as db:
+        current_exists = savings_storage.current_cycle_exists(
+            db, CURRENT_CYCLE["version"]
+        )
+        active_exists = savings_storage.active_cycle_exists(db)
+    if not current_exists and not active_exists:
         configure_cycle(
             version=CURRENT_CYCLE["version"],
             codename=CURRENT_CYCLE["codename"],
         )
 
 
-def _release_gate(
-    cycle: dict[str, Any],
-    counterfactual: dict[str, Any] | None,
-    provisional: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    development_tokens = _nonnegative_int(cycle["development_tokens"])
-    development_seconds = _nonnegative_float(
-        cycle["development_seconds"]
-    )
-    token_multiplier = float(cycle["token_multiplier"])
-    time_multiplier = float(cycle["time_multiplier"])
-    saved_tokens = (
-        counterfactual.get("verified_actual_tokens_saved")
-        if counterfactual is not None else None
-    )
-    saved_seconds = (
-        counterfactual.get("verified_actual_elapsed_seconds_saved")
-        if counterfactual is not None else None
-    )
-    token_target = (
-        round(development_tokens * token_multiplier)
-        if development_tokens is not None else None
-    )
-    time_target = (
-        round(development_seconds * time_multiplier, 3)
-        if development_seconds is not None else None
-    )
-    token_ratio = (
-        round(float(saved_tokens) / development_tokens, 4)
-        if saved_tokens is not None
-        and development_tokens not in (None, 0) else None
-    )
-    time_ratio = (
-        round(float(saved_seconds) / development_seconds, 4)
-        if saved_seconds is not None
-        and development_seconds not in (None, 0) else None
-    )
-    provisional_tokens = (
-        provisional.get("estimated_input_tokens_saved")
-        if provisional is not None else None
-    )
-    provisional_time_range = (
-        provisional.get("estimated_time_saved_seconds_range")
-        if provisional is not None else None
-    )
-    provisional_seconds = (
-        provisional_time_range[0]
-        if isinstance(provisional_time_range, list)
-        and len(provisional_time_range) == 2 else None
-    )
-    provisional_token_ratio = (
-        round(float(provisional_tokens) / development_tokens, 4)
-        if provisional_tokens is not None
-        and development_tokens not in (None, 0) else None
-    )
-    provisional_time_ratio = (
-        round(float(provisional_seconds) / development_seconds, 4)
-        if provisional_seconds is not None
-        and development_seconds not in (None, 0) else None
-    )
-    provisional_known = all(
-        value is not None
-        for value in (
-            development_tokens, development_seconds,
-            provisional_tokens, provisional_seconds,
-        )
-    )
-    provisional_eligible = (
-        bool(
-            float(provisional_tokens) >= float(token_target)
-            and float(provisional_seconds) >= float(time_target)
-        )
-        if provisional_known else None
-    )
-    known = all(
-        value is not None
-        for value in (
-            development_tokens, development_seconds,
-            saved_tokens, saved_seconds,
-        )
-    )
-    eligible = (
-        bool(
-            float(saved_tokens) >= float(token_target)
-            and float(saved_seconds) >= float(time_target)
-        )
-        if known else None
-    )
-    reasons = []
-    if development_tokens is None or development_seconds is None:
-        reasons.append("development_cost_not_recorded")
-    if saved_tokens is None or saved_seconds is None:
-        reasons.append("matched_actual_baseline_not_available")
-    if eligible is False:
-        if token_ratio is not None and token_ratio < token_multiplier:
-            reasons.append("token_recovery_below_threshold")
-        if time_ratio is not None and time_ratio < time_multiplier:
-            reasons.append("time_recovery_below_threshold")
-    recovery_status = (
-        "verified_reached" if eligible is True
-        else "forecast_reached" if provisional_eligible is True
-        else "measurement_setup_required"
-        if development_tokens is None or development_seconds is None
-        else "collecting"
-    )
-    safe_budget = {
-        "tokens": (
-            min(
-                development_tokens,
-                max(0, int(float(saved_tokens) / token_multiplier)),
-            )
-            if eligible else 0 if eligible is False else None
-        ),
-        "seconds": (
-            round(
-                min(
-                    development_seconds,
-                    max(0.0, float(saved_seconds) / time_multiplier),
-                ),
-                3,
-            )
-            if eligible else 0 if eligible is False else None
-        ),
-        "policy": (
-            "at most one development-cost unit after twofold recovery"
-        ),
-    }
-    return {
-        "cycle_id": cycle["cycle_id"],
-        "version": cycle["version"],
-        "codename": cycle["codename"],
-        "policy": {
-            "token_multiplier": token_multiplier,
-            "time_multiplier": time_multiplier,
-            "both_required": True,
-            "estimated_values_can_unlock": False,
-            "quality_must_be_verified": True,
-            "automatic_development_start": False,
-        },
-        "development_cost": {
-            "tokens": development_tokens,
-            "seconds": development_seconds,
-        },
-        "verified_savings": {
-            "tokens": saved_tokens,
-            "seconds": saved_seconds,
-            "comparison_count": (
-                counterfactual.get("quality_verified_comparison_count")
-                if counterfactual is not None else 0
-            ),
-        },
-        "provisional_savings": {
-            "estimated_input_tokens": provisional_tokens,
-            "estimated_time_seconds_range": provisional_time_range,
-            "potential_repository_reread_tokens_avoided": (
-                provisional.get(
-                    "potential_repository_reread_tokens_avoided"
-                )
-                if provisional is not None else None
-            ),
-            "measurement_count": (
-                provisional.get("measurement_count")
-                if provisional is not None else 0
-            ),
-            "basis": (
-                provisional.get("basis")
-                if provisional is not None else []
-            ),
-            "informational_basis": (
-                provisional.get("informational_basis")
-                if provisional is not None else []
-            ),
-            "can_unlock": False,
-        },
-        "targets": {
-            "tokens": token_target,
-            "seconds": time_target,
-        },
-        "recovery_ratio": {
-            "tokens": token_ratio,
-            "time": time_ratio,
-        },
-        "provisional_recovery_ratio": {
-            "tokens": provisional_token_ratio,
-            "time_lower_bound": provisional_time_ratio,
-        },
-        "provisional_twofold_recovery_reached": provisional_eligible,
-        "recovery_status": recovery_status,
-        "next_minor_update_recommended": eligible,
-        "reasons": reasons,
-        "safe_reinvestment_budget": safe_budget,
-        "evaluation_load": "on_demand_sql_only",
-    }
-
-
 def _provisional_savings_since(started_at: str) -> dict[str, Any]:
     """Return labelled estimates without weakening the verified gate."""
-    with connect() as db:
-        measurement_rows = db.execute(
-            """SELECT source_kind,estimated_json
-               FROM savings_measurements
-               WHERE datetime(started_at)>=datetime(?)
-                 AND (
-                   state IN ('acknowledged','finished')
-                   OR source_kind='run:index'
-                 )""",
-            (started_at,),
-        ).fetchall()
-        index_rows = db.execute(
-            """SELECT summary_json FROM runs
-               WHERE kind='index' AND datetime(started_at)>=datetime(?)""",
-            (started_at,),
-        ).fetchall()
+    measurement_rows, index_rows = savings_storage.provisional_rows(
+        started_at
+    )
     token_estimates: list[Any] = []
     time_ranges: list[list[Any]] = []
     for row in measurement_rows:
@@ -1166,17 +405,7 @@ def _provisional_savings_since(started_at: str) -> dict[str, Any]:
 
 
 def cycle_status(*, version: str | None = None) -> dict[str, Any]:
-    with connect() as db:
-        if version is None:
-            row = db.execute(
-                """SELECT * FROM improvement_cycles
-                   ORDER BY started_at DESC LIMIT 1"""
-            ).fetchone()
-        else:
-            row = db.execute(
-                "SELECT * FROM improvement_cycles WHERE version=?",
-                (version,),
-            ).fetchone()
+    row = savings_storage.cycle(version)
     if row is None:
         return {
             "schema_version": SCHEMA_VERSION,
@@ -1253,24 +482,9 @@ def notification_check(*, notify: bool = True) -> dict[str, Any]:
             platform=sys.platform,
             runner=subprocess.run,
         )
-    with connect() as db:
-        db.execute(
-            """UPDATE improvement_cycles
-               SET state=CASE WHEN ?=1 THEN 'eligible' ELSE state END,
-                   last_checked_at=?,
-                   eligible_at=CASE
-                     WHEN ?=1 THEN COALESCE(eligible_at,?)
-                     ELSE eligible_at END,
-                   notified_at=CASE
-                     WHEN ?=1 THEN ?
-                     ELSE notified_at END,
-                   updated_at=?
-               WHERE cycle_id=?""",
-            (
-                int(eligible is True), now, int(eligible is True), now,
-                int(sent), now, now, cycle["cycle_id"],
-            ),
-        )
+    savings_storage.update_cycle_check(
+        cycle["cycle_id"], now, eligible is True, sent
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "checked": True,
@@ -1294,25 +508,10 @@ def acknowledge_notification(
 ) -> dict[str, Any]:
     _ensure_current_cycle()
     now = _iso(_utcnow())
-    with connect() as db:
-        if version is None:
-            row = db.execute(
-                """SELECT * FROM improvement_cycles
-                   ORDER BY started_at DESC LIMIT 1"""
-            ).fetchone()
-        else:
-            row = db.execute(
-                "SELECT * FROM improvement_cycles WHERE version=?",
-                (version,),
-            ).fetchone()
-        if row is None:
-            raise ValueError("improvement cycle is not configured")
-        db.execute(
-            """UPDATE improvement_cycles
-               SET notification_acknowledged_at=?,updated_at=?
-               WHERE cycle_id=?""",
-            (now, now, row["cycle_id"]),
-        )
+    row = savings_storage.cycle(version)
+    if row is None:
+        raise ValueError("improvement cycle is not configured")
+    savings_storage.acknowledge_cycle_notification(row["cycle_id"], now)
     return {
         "schema_version": SCHEMA_VERSION,
         "cycle_id": row["cycle_id"],
@@ -1343,10 +542,7 @@ def _roi(
     aggregate: dict[str, Any],
     counterfactual: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    with connect() as db:
-        investment = db.execute(
-            "SELECT * FROM savings_investments WHERE project=?", (project,)
-        ).fetchone()
+    investment = savings_storage.investment(project)
     if investment is None:
         return {
             "status": "unknown",
@@ -1470,19 +666,9 @@ def savings_report(
         {project: backfill_savings(project)}
         if project is not None else backfill_all_savings()
     )
-    with connect() as db:
-        if project is None:
-            records = db.execute(
-                """SELECT * FROM savings_measurements
-                   ORDER BY started_at"""
-            ).fetchall()
-        else:
-            records = db.execute(
-                """SELECT * FROM savings_measurements
-                   WHERE project=? ORDER BY started_at""",
-                (project,),
-            ).fetchall()
-        rows = [_row_data(row) for row in records]
+    rows = [
+        _row_data(row) for row in savings_storage.measurements(project)
+    ]
     rows = [
         row for row in rows
         if (task_class is None or row["task_class"] == task_class)

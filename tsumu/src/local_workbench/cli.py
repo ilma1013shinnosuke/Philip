@@ -35,6 +35,11 @@ from .memory import (
     save_recipe, search_memories, supersede_memory,
 )
 from .tasks import TaskCoordinator
+from .task_contract import build_task_contract
+from .reuse_store import lookup as reuse_lookup, report as reuse_report
+from .handoff import build_handoff
+from .portfolio import summarize_projects
+from .development_control import finalize_control, prepare_control
 from .resources import resource_snapshot
 from .plugins import homecore_adapters, homecore_health, stocks_dataset_status
 from .reports import findings, git_review, inspect, search, security_scan, storage
@@ -201,6 +206,63 @@ def parser() -> argparse.ArgumentParser:
         choices=("write", "delete", "git", "db", "external_api", "device"),
     )
     plan_action_p.add_argument("--target", dest="targets", action="append", required=True)
+    reuse_p = subs.add_parser("reuse")
+    reuse_sub = reuse_p.add_subparsers(dest="action", required=True)
+    reuse_check = reuse_sub.add_parser("check")
+    reuse_check.add_argument("--conditions-json", required=True)
+    reuse_sub.add_parser("report")
+    handoff_p = subs.add_parser("handoff")
+    handoff_sub = handoff_p.add_subparsers(dest="action", required=True)
+    handoff_build = handoff_sub.add_parser("build")
+    handoff_build.add_argument("--contract-json", required=True)
+    handoff_build.add_argument("--fact-id", action="append", default=[])
+    handoff_build.add_argument("--unresolved", action="append", default=[])
+    handoff_build.add_argument("--file", dest="files", action="append", default=[])
+    handoff_build.add_argument("--forbid", action="append", default=[])
+    handoff_build.add_argument(
+        "--verification-command", action="append", default=[]
+    )
+    handoff_build.add_argument("--next-action", required=True)
+    handoff_build.add_argument("--done-when", action="append", default=[])
+    handoff_build.add_argument("--input-characters", type=int)
+    handoff_build.add_argument("--gemini-available", action="store_true")
+    portfolio_p = subs.add_parser("portfolio")
+    portfolio_sub = portfolio_p.add_subparsers(dest="action", required=True)
+    portfolio_summary = portfolio_sub.add_parser("summarize")
+    portfolio_summary.add_argument("--states-json", required=True)
+    control_p = subs.add_parser("control")
+    control_sub = control_p.add_subparsers(dest="action", required=True)
+    control_prepare = control_sub.add_parser("prepare")
+    control_prepare.add_argument("--task", required=True)
+    control_prepare.add_argument(
+        "--criterion", dest="criteria", action="append", default=[]
+    )
+    control_prepare.add_argument("--alternatives-json")
+    control_prepare.add_argument("--reuse-conditions-json")
+    control_prepare.add_argument("--fact-id", action="append", default=[])
+    control_prepare.add_argument(
+        "--counter-evidence", action="append", default=[]
+    )
+    control_prepare.add_argument("--unresolved", action="append", default=[])
+    control_prepare.add_argument(
+        "--file", dest="control_files", action="append", default=[]
+    )
+    control_prepare.add_argument(
+        "--forbid", dest="control_forbidden", action="append", default=[]
+    )
+    control_prepare.add_argument(
+        "--verification-command",
+        dest="control_verification_commands",
+        action="append",
+        default=[],
+    )
+    control_prepare.add_argument("--project-states-json")
+    control_prepare.add_argument("--input-characters", type=int)
+    control_prepare.add_argument("--gemini-available", action="store_true")
+    control_finalize = control_sub.add_parser("finalize")
+    control_finalize.add_argument("--control-json", required=True)
+    control_finalize.add_argument("--verification-json", required=True)
+    control_finalize.add_argument("--savings-json", required=True)
     prepare_p = subs.add_parser("prepare")
     prepare_p.add_argument("--project")
     prepare_p.add_argument("--task", required=True)
@@ -373,6 +435,13 @@ def parser() -> argparse.ArgumentParser:
 
     task_p = subs.add_parser("task")
     task_sub = task_p.add_subparsers(dest="action", required=True)
+    task_contract = task_sub.add_parser("contract")
+    task_contract.add_argument("--task", required=True)
+    task_contract.add_argument(
+        "--criterion", dest="criteria", action="append", default=[]
+    )
+    task_contract.add_argument("--alternatives-json")
+    task_contract.add_argument("--project")
     task_submit = task_sub.add_parser("submit")
     task_submit.add_argument("--project", required=True)
     task_submit.add_argument("--priority", type=int, default=0)
@@ -397,6 +466,20 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
     if args.area == "project" and args.action == "add":
         return envelope(command, add_project(args.name, args.path), args.name)
     if args.area == "task":
+        if args.action == "contract":
+            alternatives = (
+                json.loads(args.alternatives_json)
+                if args.alternatives_json is not None else None
+            )
+            return envelope(
+                command,
+                build_task_contract(
+                    args.task,
+                    criteria=args.criteria,
+                    alternatives=alternatives,
+                ),
+                args.project,
+            )
         coordinator = TaskCoordinator(recover_interrupted=False)
         try:
             if args.action == "submit":
@@ -428,6 +511,69 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             coordinator.close()
     if args.area == "resources":
         return envelope(command, resource_snapshot())
+    if args.area == "reuse":
+        data = (
+            reuse_lookup(json.loads(args.conditions_json))
+            if args.action == "check" else reuse_report()
+        )
+        return envelope(command, data)
+    if args.area == "handoff":
+        return envelope(
+            command,
+            build_handoff(
+                json.loads(args.contract_json),
+                fact_ids=args.fact_id,
+                unresolved=args.unresolved,
+                files=args.files,
+                forbidden_actions=args.forbid,
+                verification_commands=args.verification_command,
+                next_action=args.next_action,
+                done_when=args.done_when,
+                input_characters=args.input_characters,
+                gemini_available=args.gemini_available,
+            ),
+        )
+    if args.area == "portfolio":
+        return envelope(
+            command, summarize_projects(json.loads(args.states_json))
+        )
+    if args.area == "control":
+        if args.action == "finalize":
+            return envelope(
+                command,
+                finalize_control(
+                    json.loads(args.control_json),
+                    verification=json.loads(args.verification_json),
+                    savings_measurement=json.loads(args.savings_json),
+                ),
+            )
+        return envelope(
+            command,
+            prepare_control(
+                args.task,
+                criteria=args.criteria,
+                alternatives=(
+                    json.loads(args.alternatives_json)
+                    if args.alternatives_json is not None else None
+                ),
+                reuse_conditions=(
+                    json.loads(args.reuse_conditions_json)
+                    if args.reuse_conditions_json is not None else None
+                ),
+                fact_ids=args.fact_id,
+                counter_evidence=args.counter_evidence,
+                unresolved=args.unresolved,
+                files=args.control_files,
+                forbidden_actions=args.control_forbidden,
+                verification_commands=args.control_verification_commands,
+                project_states=(
+                    json.loads(args.project_states_json)
+                    if args.project_states_json is not None else None
+                ),
+                input_characters=args.input_characters,
+                gemini_available=args.gemini_available,
+            ),
+        )
     if args.area == "savings":
         if args.action == "report" and args.all_projects:
             data = savings_report(
