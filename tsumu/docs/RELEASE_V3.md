@@ -34,7 +34,15 @@ v3はDB、schema、cacheへ書き込まないためdata migrationはない。fea
 停止し、保持した`tsumu_dev_companion-2.1.0-py3-none-any.whl`を`--no-index`で再導入する。
 既存DBは変更・削除せず、v2.1の通常確認を行う。
 
-## 公開前gate
+## Release記録
+
+- `status`: released
+- `released_at`: 2026-07-31
+- `commit`: `b7374ff956c2a70dc9fe6857dc5596e8aebde5f3`
+- `tag`: `v3.0.0`
+- Mac実行版: 3.0.0へ更新し、advisory-only shadow smokeに合格
+
+## Release gate
 
 - version、wheel名、metadata：3.0.0で一致
 - v3・packaging局所22件、全体230件：合格
@@ -42,4 +50,4 @@ v3はDB、schema、cacheへ書き込まないためdata migrationはない。fea
 - 匿名fixture 20件・40%削減：集計成功。synthetic由来、自動route、task実行は無効
 - wheel SHA-256：`1af18ddd6edda1140e5fe45c0e238582ce2f0ad5dfbe117e74ad38b6510ef7fd`
 - 秘密候補scan、差分検査：合格。build・clean install・shadow smokeは外部通信なし
-- commit、tag、push、外部公開は最終承認後に別系統で実施
+- `main`と`v3.0.0` tagを公開し、remote参照を確認済み
