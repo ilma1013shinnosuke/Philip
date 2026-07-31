@@ -1,4 +1,8 @@
 # AI Development Playbook v1.0
+
+> status: legacy。共通実行規則は`/Users/shinnosuke/.codex/AGENTS.md`、共通情報・安全基準は
+> `/Users/shinnosuke/chatGPT/projects/00_開発室/POLICY.md`を正本とする。本書は移行確認用に保持する。
+
 *人間・AI・通常プログラム・Philipの協働原則*
 
 ## 位置づけ

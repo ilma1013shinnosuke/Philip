@@ -1,31 +1,19 @@
-# AI作業規則（Philip）
+# Philip 作業規則
 
-## 適用範囲
-この文書は、Philipリポジトリ内で作業するAIに適用する短い入口である。
+共通の`/Users/shinnosuke/.codex/AGENTS.md`と
+`/Users/shinnosuke/chatGPT/projects/00_開発室/POLICY.md`に加え、以下を守る。
 
-## 作業前に読む文書
-1. `tsumu/docs/OPERATIONS.md` — Philip固有の恒久運用規則
-2. `tsumu/docs/AI_DEVELOPMENT_PLAYBOOK.md` — 全プロジェクト共通の正式方針
-3. `tsumu/docs/AI_DEVELOPMENT_PLAYBOOK_COMPACT.md` — AI実行用の要約
-4. ユーザーの明示指示と当該Task Contract
+## 作業前
 
-`OPERATIONS.md`の「唯一の正本」は、Philip固有の運用規則についての正本を意味する。全プロジェクト共通の原則はAI Development Playbook正式版を正本とする。
+最初に`tsumu/README.md`を読み、作業に必要な運用・設計文書だけを追加確認する。
 
-## 優先順位
-1. 安全、法令、本人の意思
-2. その範囲内でのユーザーの明示指示
-3. Philip固有の`OPERATIONS.md`
-4. AI Development Playbook正式版
-5. Compact版
-6. 個別タスク上の推奨事項
+## 固有条件
 
-矛盾がある場合は、独断で解釈せず停止して報告する。
+- PhilipはSnapshot、Evidence、差分、秘密検査、限定テスト、測定を支援し、最終判断を代行しない。
+- Evidenceの鮮度、反証、影響範囲、未解決事項を確認し、`sufficient`だけで安全と判定しない。
+- DB、cache、Snapshot、Delivery、package、CLI/API互換、現役runtimeは高保証作業とする。
+- Philip自身の変更をPhilipだけで検証しない。
 
-## 必須動作
-- 作業開始時にrepository root、branch、`git status --short`を確認する。
-- 今回必要なEvidenceだけを読み、未確認事項を事実として扱わない。
-- 変更は小さく、検証可能で、rollback可能な単位に限定する。
-- 対象外の設計、DB、認証、権限、公開API、安全境界を無断変更しない。
-- commit、push、release、deployment、外部書込み、実機操作は、明示的な承認がある場合だけ行う。
-- 完了時は、変更、根拠、検証結果、未検証事項、残存リスク、rollbackを報告する。
-- Philip自身の更新をPhilipだけの検査に依存させない。
+## 検証
+
+関連テストに加え、変更範囲に応じて全テスト、秘密・差分検査、clean-wheel、rollbackを確認する。

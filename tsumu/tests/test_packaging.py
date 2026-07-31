@@ -48,7 +48,7 @@ class WheelPackagingTests(unittest.TestCase):
             )
             self.assertTrue(wheel.is_file())
             self.assertEqual(
-                wheel.name, "tsumu_dev_companion-2.1.0-py3-none-any.whl"
+                wheel.name, "tsumu_dev_companion-3.0.0-py3-none-any.whl"
             )
             with zipfile.ZipFile(wheel) as archive:
                 names = set(archive.namelist())
@@ -60,6 +60,13 @@ class WheelPackagingTests(unittest.TestCase):
                 self.assertIn("local_workbench/reports.py", names)
                 self.assertIn("local_workbench/delivery.py", names)
                 self.assertIn("local_workbench/snapshot_view.py", names)
+                self.assertIn("local_workbench/v3_shadow.py", names)
+                metadata_path = next(
+                    name for name in names
+                    if name.endswith(".dist-info/METADATA")
+                )
+                metadata = archive.read(metadata_path).decode("utf-8")
+                self.assertIn("Version: 3.0.0\n", metadata)
                 record_path = next(
                     name for name in names if name.endswith(".dist-info/RECORD")
                 )

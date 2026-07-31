@@ -23,8 +23,8 @@ JSON、詳細は `search` と `inspect` で段階取得する。
 6. 既存ファイル変更、Git、対象DB変更、外部API、実機操作、削除・認証・設定変更は
    実行しない。品質コマンドは明示承認後も隔離コピーとnetwork拒否sandbox内だけで行う。
 
-01_相談・設計と02_実装・検証の共通運用は、唯一の正本である
-[docs/OPERATIONS.md](OPERATIONS.md)で定義する。
+共通実行規則は全体AGENTSと開発室POLICYを正本とする。Philip固有の詳細運用は
+[docs/OPERATIONS.md](OPERATIONS.md)をlegacy-referenceとして参照する。
 
 ## 2. コンポーネント
 
@@ -564,3 +564,23 @@ project memoryから参照中のsnapshotは保護する。snapshot削除後に�
 `storage_maintenance_runs`は直近100回だけを保持し、観測容量、論理回収量、分類別件数を
 保存する。repository本文、path、会話、秘密値は保存しない。macOS launchd adapterは
 明示install時だけ追加し、24時間間隔、低優先度、起動直後実行なし、出力破棄とする。
+
+## 18. v3.0 anonymous advisory
+
+v3.0は、匿名scalarの観測、決定的route推奨、stdin専用shadow runnerを提供する。
+判定は純粋coreへ集約し、runnerはschema検証と結果の包装だけを行う。DB、cache、network、
+AI、実runner、既存CLI/APIには接続しない。
+
+入力は完全一致schemaの匿名scalarだけを許可し、task本文、ID、path、秘密、重複key、
+NaN・Infinity、上限超過を拒否する。観測は完全schema、集計不変条件、有限値、改変検知を
+再確認する。推薦は観測から再計算し、task実行、承認、外部操作を常にfalseで返す。
+
+feature flagは初期OFFであり、v3.0の推薦は常にadvisoryである。将来の自動route選択には、
+匿名の通常タスク20件、品質維持、実測token削減30%以上、時間・手戻り・不具合・承認負担の
+非悪化、月3時間以内の保守、反復需要、費用回収可能性、人間の有効化判断をすべて要求する。
+条件を満たしてもtask実行は許可しない。flagを切れば既存の固定ruleへ戻る。
+
+開発摩擦はstage、reason code、delay、retry、followupだけを最大1000件・線形時間で集計する。
+本文、Evidence、path、秘密を受け取らず、DB、repository scan、networkを使わない。
+開発室へは`PROJECT_UPDATE`の5項目に合う集計値と改善codeだけを返す。
+詳細なTask Contractと承認境界は`V3_READINESS.md`を正本とする。

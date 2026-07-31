@@ -1,4 +1,8 @@
 # AI Development Playbook Compact v1.0
+
+> status: legacy。通常は読まない。後継は`/Users/shinnosuke/.codex/AGENTS.md`と
+> `/Users/shinnosuke/chatGPT/projects/00_開発室/POLICY.md`。
+
 *AI作業者向け実行規則*
 
 ## 優先順位

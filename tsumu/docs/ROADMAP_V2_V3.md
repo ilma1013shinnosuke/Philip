@@ -271,7 +271,7 @@ v2を通常開発で使用しながら、必要になったものだけ追加す
 - Blender、CAD、3D形式検査adapter：形式・依存・生成物の検査をcoreから分離する。
 - Windows runner：同じCLI/JSON契約を保ち、OS固有pathとprocess境界だけをadapter化する。
 - v2最終安定化：通常20件以上の実測、容量・RAM・保守時間、手戻り、rollbackを確認し、
-  v3開始条件を判定する。
+  将来の自動route選択gateを判定する。
 
 各adapterはPhilip coreから分離し、外部ツールの更新でPhilip全体を変更しない。
 
@@ -287,7 +287,7 @@ v3は、固定ルールで振り分けるv2から、実績に基づいて安全�
 - 失敗傾向をテスト、schema、lint、policyへ変換して再発を防ぐ。
 - 人間が決めるべき価値判断、安全判断、公開判断は残す。
 
-v3開始条件：
+将来の自動route選択gate：
 
 - v2を通常タスク20件以上で使用している。
 - 品質を維持した実測削減が30%以上ある。
@@ -295,7 +295,8 @@ v3開始条件：
 - v2の保守負担が月3時間以内である。
 - 自動化対象が繰り返し発生し、追加開発費を回収できる。
 
-v3は一括実装せず、次の順で段階releaseする。
+v3は一括実装せず、次の順で段階releaseする。1と2をv3.0.0の正式範囲とし、
+3以降は将来gateと個別承認を必要とする。
 
 1. **観測**：既存の匿名化した実績だけを集計し、品質、費用、時間、再利用率を表示する。
 2. **推奨**：同じ条件から同じ経路を返し、根拠、反証、confidence、未確認を併記する。
@@ -303,6 +304,20 @@ v3は一括実装せず、次の順で段階releaseする。
 4. **複数runner**：contract testを通過したrunnerだけを登録し、負荷・競合・失敗を隔離する。
 5. **再発防止**：確認済みの失敗傾向だけをtest、schema、lint、policy候補へ変換し、
    採用は人間review後に行う。
+
+v3.0.0 checkpoint（2026-07-31）：
+
+- package versionを3.0.0とし、匿名観測、決定的advisory推奨、stdin専用shadow runnerを
+  正式範囲にした。既存CLI/API、DB、schema、cacheは変えない。
+- feature flagは初期OFF。synthetic結果は将来の自動route選択gateを解除しない。
+- Philip自体が足かせになる箇所を、本文なしのdelay・retry・followup・reason codeで
+  軽量集計し、開発室へ5項目で返すcontractを追加した。
+- 匿名20件fixtureで40%削減を集計しても、feature flag OFFとsynthetic由来により
+  自動route選択・task実行が解除されないことをshadow実行で確認する。
+- v3・packaging局所22件、全体230件、clean wheel install、全46 module import、
+  version・shadow smokeを確認した。
+- 既存CLI/API・DB統合、複数runner、再発防止候補は未実装で、個別Task Contractと承認境界を
+  [`V3_READINESS.md`](V3_READINESS.md)に記録した。
 
 v3でも、人間が決める価値・安全・費用・公開・実機制御を自動承認しない。学習やAIが
 停止しても、固定rule、既存CLI、安全gate、rollbackが動作し続けることを不変条件とする。
