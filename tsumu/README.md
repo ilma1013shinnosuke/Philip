@@ -37,6 +37,12 @@ project競合確認、検証gateを一つのread-only開発制御経路へ統合
 既存代替の採否、project競合はAI handoff前に停止し、会話全文、秘密、生ログを
 保存しません。配布名、CLI、既存保存先と既存DB schemaの互換性を維持します。
 
+v2.1では、Philip管理領域全体の容量、DB/WAL、snapshot、content blob、reuse cacheを
+read-onlyで棚卸しします。期限切れdelivery、30日超のreuse cache、未参照の
+superseded snapshotとcontent blobだけを、単一実行・transaction・整合性検査付きで
+整理できます。current、直近rollback、Evidence等から参照中のsnapshotは保護します。
+定期実行は低負荷時だけ動き、AI、索引、network、`VACUUM`を開始しません。
+
 代表的なv2入口は次のとおりです。いずれもAIや外部処理を自動開始しません。
 
 ```bash
@@ -46,6 +52,8 @@ philip reuse report --json
 philip portfolio summarize --states-json '[]' --json
 philip control prepare --task "既存moduleの限定修正" \
   --alternatives-json '[]' --project-states-json '[]' --json
+philip storage inventory --json
+philip storage maintain --dry-run --json
 ```
 
 ## セットアップ
@@ -161,6 +169,15 @@ tsumu inspect path/to/file.py --project homecore --snapshot 42 --json
 tsumu security scan --project homecore --json
 tsumu git review --project homecore --json
 tsumu storage report --project homecore --json
+philip storage inventory --json
+philip storage maintain --dry-run --json
+# 明示実行。登録repositoryや外部networkには触れません。
+philip storage maintain --apply --json
+# OS側schedulerから呼ぶ低負荷・単一実行入口。
+philip storage maintain --scheduled --json
+# macOSで24時間ごとの低負荷保守を登録する明示操作。
+philip storage schedule install --interval-hours 24 --json
+philip storage schedule status --json
 tsumu metrics report --project homecore --json
 tsumu route recommend --project homecore --task "Adapter設計レビュー" --json
 tsumu plan action --project homecore --kind write --target src/adapter.py --json
@@ -430,6 +447,8 @@ v1.4 “Thoth”への更新は
 [docs/UPGRADE_V14.md](docs/UPGRADE_V14.md)を参照してください。
 v2.0への更新とrollbackは
 [docs/UPGRADE_V2.md](docs/UPGRADE_V2.md)を参照してください。
+v2.1への更新、保守の停止条件、v2.0へのrollbackは
+[docs/UPGRADE_V21.md](docs/UPGRADE_V21.md)を参照してください。
 01_相談・設計と02_実装・検証の共通運用は
 [docs/OPERATIONS.md](docs/OPERATIONS.md)を参照してください。
 v0.4からの更新は [docs/UPGRADE_V1.md](docs/UPGRADE_V1.md) を参照してください。

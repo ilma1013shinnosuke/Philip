@@ -242,12 +242,36 @@ v2を通常開発で使用しながら、必要になったものだけ追加す
 - 同時実行、途中失敗、古いDB、WAL使用中でも安全側に停止する。
 - 全test、秘密検査、差分検査、clean-wheel、旧データ互換、rollback確認が成功する。
 
-- iOS/Xcode adapter
-- Android/Gradle adapter
-- Raspberry Pi/Linux/ARM adapter
-- Blender、CAD、3D形式検査adapter
-- Windows/Linux runner
-- CI結果の取り込み
+実装checkpoint（2026-07-31）：
+
+- 管理領域全体を変更せずに読む`storage inventory`、削除対象だけを示す
+  `storage maintain --dry-run`を追加した。
+- 明示実行`--apply`と低負荷時だけの`--scheduled`を分離し、single-flight、
+  transaction、前後のintegrity/foreign key検査を必須にした。
+- current、projectごとの直近superseded rollback、全外部参照、拡張memory参照を保護し、
+  supersededかつ未参照のsnapshotだけを対象にした。
+- deliveryとcontent blobは全foreign key参照を列挙し、未参照を証明できる場合だけ削除する。
+- AI、repository索引、network、外部送信、`VACUUM`は保守経路から起動しない。
+- v2.0以前のDBは新しい履歴tableがなくてもinventory可能とし、必要schema欠損時は停止する。
+- package versionを`2.1.0`へ更新し、全209 test、秘密検査、差分検査、決定的wheel、
+  networkなしclean install、41 module import、CLI smoke、v2.0 rollbackを通過した。
+- 公開後の通常利用では、24時間scheduleの作動、500MB目安、誤削除0を継続観測する。
+
+### v2.2〜v2.9「adapter拡張と安定化」
+
+以下は順番を固定せず、実需要と代替調査を通過した対象だけをminor releaseにする。
+未使用adapterを予定だけで実装しない。
+
+- adapter共通契約：capability、入力、出力、unsupported、timeout、秘密非表示、rollbackを
+  coreから独立したcontract testで固定する。
+- CI結果の取り込み：外部CIをPhilipから起動せず、既存結果の読取・整形・鮮度確認だけを行う。
+- iOS/Xcode adapter：build/test結果、signing前の静的状態、Simulator結果を取り込む。
+- Android/Gradle adapter：既存Gradle結果と端末非依存の検査を取り込む。
+- Raspberry Pi/Linux/ARM adapter：Linux runnerとARM固有結果を分離して扱う。
+- Blender、CAD、3D形式検査adapter：形式・依存・生成物の検査をcoreから分離する。
+- Windows runner：同じCLI/JSON契約を保ち、OS固有pathとprocess境界だけをadapter化する。
+- v2最終安定化：通常20件以上の実測、容量・RAM・保守時間、手戻り、rollbackを確認し、
+  v3開始条件を判定する。
 
 各adapterはPhilip coreから分離し、外部ツールの更新でPhilip全体を変更しない。
 
@@ -271,12 +295,23 @@ v3開始条件：
 - v2の保守負担が月3時間以内である。
 - 自動化対象が繰り返し発生し、追加開発費を回収できる。
 
-v3は一括実装しない。観測、推奨、限定自動化、複数runnerの順で段階リリースする。
+v3は一括実装せず、次の順で段階releaseする。
 
-## 8. v4構想（未確定）「Portable Philip」
+1. **観測**：既存の匿名化した実績だけを集計し、品質、費用、時間、再利用率を表示する。
+2. **推奨**：同じ条件から同じ経路を返し、根拠、反証、confidence、未確認を併記する。
+3. **限定自動化**：低risk・可逆・反復済みの経路だけをfeature flag付きで自動選択する。
+4. **複数runner**：contract testを通過したrunnerだけを登録し、負荷・競合・失敗を隔離する。
+5. **再発防止**：確認済みの失敗傾向だけをtest、schema、lint、policy候補へ変換し、
+   採用は人間review後に行う。
+
+v3でも、人間が決める価値・安全・費用・公開・実機制御を自動承認しない。学習やAIが
+停止しても、固定rule、既存CLI、安全gate、rollbackが動作し続けることを不変条件とする。
+
+## 8. v4構想（方向性確定・正式化未了）「Portable Philip」
 
 v4では、Philip coreをOS非依存に保ち、OS固有機能を交換可能なadapterとして利用する。
-これは将来構想であり、v2・v3の実測と需要を確認してから正式仕様を決める。
+portable化の方向性と安全境界は以下で固定する。対象OS、配布形式、署名・更新方式は
+v2・v3の実測と需要を確認してから正式仕様を決める。
 
 - 索引、Evidence、policy、measurement、schemaは共通coreに置く。
 - ファイル監視、秘密保管、通知、電力・CPU制御、process隔離、OS標準検索は
@@ -287,6 +322,8 @@ v4では、Philip coreをOS非依存に保ち、OS固有機能を交換可能な
 - 同一の万能binaryを強制せず、OS別artifactで同じCLI・Local API・JSON schemaを保証する。
 - データ保存先は明示設定でき、標準形式でexport・restoreできるようにする。
 - OS adapterが失敗してもcore、登録repository、既存データを破損しない。
+- Macを正規の開発環境とし、sanctum等のLinux機は実行・検証先として分離する。
+- portable版の導入は既存版を上書きせず、side-by-side検証後に切り替えられるようにする。
 
 品質維持条件：
 

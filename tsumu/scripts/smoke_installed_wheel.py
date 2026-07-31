@@ -130,12 +130,30 @@ def main() -> int:
             ["savings", "cycle", "status", "--json"],
             environment,
         ))
+        inventory = json.loads(_run(
+            philip,
+            ["storage", "inventory", "--json"],
+            environment,
+        ))
+        maintenance = json.loads(_run(
+            philip,
+            ["storage", "maintain", "--dry-run", "--json"],
+            environment,
+        ))
+        schedule = json.loads(_run(
+            philip,
+            ["storage", "schedule", "status", "--json"],
+            environment,
+        ))
         outputs.extend([
             json.dumps(proof, ensure_ascii=False),
             json.dumps(prepared, ensure_ascii=False),
             json.dumps(acknowledged, ensure_ascii=False),
             json.dumps(savings, ensure_ascii=False),
             json.dumps(cycle, ensure_ascii=False),
+            json.dumps(inventory, ensure_ascii=False),
+            json.dumps(maintenance, ensure_ascii=False),
+            json.dumps(schedule, ensure_ascii=False),
             _run(
                 tsumu,
                 ["project", "status", "--project", "smoke", "--json"],
@@ -155,6 +173,14 @@ def main() -> int:
                 savings["data"]["summary"]["confirmed_delivery_count"] == 1,
             "cycle_status_available":
                 "1.0" in cycle["data"].get("schema_compatibility", []),
+            "storage_inventory_read_only":
+                inventory["data"]["status"] == "ready"
+                and not inventory["data"]["write_performed"],
+            "storage_dry_run":
+                maintenance["data"]["mode"] == "dry_run"
+                and not maintenance["data"]["write_performed"],
+            "storage_schedule_status_available":
+                "installed" in schedule["data"],
             "secret_value_returned": False,
             "compatibility_entrypoint": "tsumu",
         }, separators=(",", ":")))

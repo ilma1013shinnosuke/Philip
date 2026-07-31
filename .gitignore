@@ -1,0 +1,32 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local state and generated databases
+.workbench-data/
+.verification-state/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Generated dependencies and output
+.venv/
+venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+coverage/
+.pytest_cache/
+.cache/
+*.log
+
+# Operating system metadata
+.DS_Store

@@ -28,6 +28,8 @@ _READ_ONLY_COMMANDS = {
     ("security", "scan"),
     ("git", "review"),
     ("storage", "report"),
+    ("storage", "inventory"),
+    ("storage", "schedule", "status"),
     ("metrics", "report"),
     ("savings", "report"),
     ("savings", "cycle", "status"),

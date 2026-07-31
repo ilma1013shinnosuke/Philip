@@ -541,3 +541,26 @@ security、DB、Git、削除、外部API、実機に関わる場合は全testと
 実行は明示承認後のnetwork拒否disposable copyだけで行い、登録repositoryへ生成物を残さない。
 failure summaryはredact済みfingerprint、件数、前回との差分だけを返し、長いログ本文や秘密値を
 返さない。
+
+## 17. v2.1 ストレージ保守
+
+`storage inventory`は既存DBをSQLiteのread-only URIと`query_only`で開き、schemaを
+作成・移行しない。管理領域の物理容量はsymlinkを辿らず集計し、読取不能またはsymlinkを
+検出した場合は不完全な容量を正常値として扱わず停止する。DB、WAL、shared memory、
+その他stateを物理分類し、snapshot、content blob、reuse cacheを論理分類する。
+
+削除候補は、30日を超えたreuse summary、期限を超えた未確認delivery、supersededかつ
+未参照のsnapshot、全foreign keyを調べて未参照と証明したcontent blobに限定する。
+current snapshot、projectごとの直近superseded snapshot、非cascade foreign key、taskと
+project memoryから参照中のsnapshotは保護する。snapshot削除後に未参照となったblobは、
+同じtransaction内で参照を再計算してから削除する。
+
+明示実行とscheduled実行は、preflight inventory、single-flight file lock、
+`BEGIN IMMEDIATE`、前後のquick check、foreign key checkを必須にする。失敗時は全削除と
+履歴をrollbackする。1回の削除件数には上限を持ち、残件理由を返す。scheduled実行は
+1分loadをCPU数で正規化し、閾値を超える場合は開始しない。AI、repository索引、network、
+外部送信、`VACUUM`はこの経路から起動しない。
+
+`storage_maintenance_runs`は直近100回だけを保持し、観測容量、論理回収量、分類別件数を
+保存する。repository本文、path、会話、秘密値は保存しない。macOS launchd adapterは
+明示install時だけ追加し、24時間間隔、低優先度、起動直後実行なし、出力破棄とする。

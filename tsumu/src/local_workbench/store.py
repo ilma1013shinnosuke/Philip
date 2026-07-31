@@ -294,6 +294,15 @@ CREATE TABLE IF NOT EXISTS reuse_results (
 );
 CREATE INDEX IF NOT EXISTS reuse_results_created
   ON reuse_results(created_at);
+CREATE TABLE IF NOT EXISTS storage_maintenance_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode TEXT NOT NULL CHECK(mode IN ('apply','scheduled')),
+  observed_state_bytes INTEGER NOT NULL CHECK(observed_state_bytes>=0),
+  logical_reclaimed_bytes INTEGER NOT NULL DEFAULT 0
+    CHECK(logical_reclaimed_bytes>=0),
+  deleted_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -363,6 +372,45 @@ def connect() -> sqlite3.Connection:
         sidecar = Path(f"{db_path}{suffix}")
         if sidecar.exists():
             sidecar.chmod(0o600)
+    return db
+
+
+def connect_read_only() -> sqlite3.Connection:
+    """Open the existing state database without creating or migrating it."""
+    root = home()
+    db_path = root / "workbench.sqlite3"
+    if not root.is_dir():
+        raise FileNotFoundError("Philip state directory does not exist")
+    if db_path.is_symlink() or not db_path.is_file():
+        raise FileNotFoundError("Philip state database is unavailable")
+    db = sqlite3.connect(
+        f"{db_path.as_uri()}?mode=ro",
+        uri=True,
+        factory=ClosingConnection,
+        timeout=30,
+    )
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA query_only=ON")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def connect_existing() -> sqlite3.Connection:
+    """Open the existing state database for writes without migrating it."""
+    root = home()
+    db_path = root / "workbench.sqlite3"
+    if not root.is_dir():
+        raise FileNotFoundError("Philip state directory does not exist")
+    if db_path.is_symlink() or not db_path.is_file():
+        raise FileNotFoundError("Philip state database is unavailable")
+    db = sqlite3.connect(
+        f"{db_path.as_uri()}?mode=rw",
+        uri=True,
+        factory=ClosingConnection,
+        timeout=30,
+    )
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
     return db
 
 

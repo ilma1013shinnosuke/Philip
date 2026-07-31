@@ -13,6 +13,8 @@ from .backtest import run_sma_crossover
 from .indexer import index
 from .logs import summarize_log
 from .metrics import experiment_report, metrics_report, record_experiment
+from .macos_storage import install_schedule as install_storage_schedule
+from .macos_storage import schedule_status as storage_schedule_status
 from .savings import (
     acknowledge_notification, configure_cycle, cycle_status,
     finish_measurement, install_notification_schedule,
@@ -43,6 +45,11 @@ from .development_control import finalize_control, prepare_control
 from .resources import resource_snapshot
 from .plugins import homecore_adapters, homecore_health, stocks_dataset_status
 from .reports import findings, git_review, inspect, search, security_scan, storage
+from .storage_maintenance import (
+    inventory as storage_inventory,
+    maintenance_plan,
+    run_maintenance,
+)
 from .runner import quality
 from .store import add_project, connect, project, record_run
 
@@ -131,6 +138,21 @@ def parser() -> argparse.ArgumentParser:
     report = storage_sub.add_parser("report")
     report.add_argument("--project")
     report.add_argument("--snapshot", type=int)
+    inventory_p = storage_sub.add_parser("inventory")
+    inventory_p.add_argument("--max-delete", type=int, default=1000)
+    maintain_p = storage_sub.add_parser("maintain")
+    mode = maintain_p.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--scheduled", action="store_true")
+    maintain_p.add_argument("--max-delete", type=int, default=1000)
+    schedule_p = storage_sub.add_parser("schedule")
+    schedule_sub = schedule_p.add_subparsers(
+        dest="schedule_action", required=True
+    )
+    schedule_sub.add_parser("status")
+    schedule_install = schedule_sub.add_parser("install")
+    schedule_install.add_argument("--interval-hours", type=int, default=24)
     metrics_p = subs.add_parser("metrics")
     metrics_sub = metrics_p.add_subparsers(dest="action", required=True)
     metrics_report_p = metrics_sub.add_parser("report")
@@ -517,6 +539,24 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             if args.action == "check" else reuse_report()
         )
         return envelope(command, data)
+    if args.area == "storage" and args.action != "report":
+        if args.action == "inventory":
+            data = storage_inventory(max_delete=args.max_delete)
+        elif args.action == "schedule":
+            data = (
+                storage_schedule_status()
+                if args.schedule_action == "status"
+                else install_storage_schedule(
+                    interval_hours=args.interval_hours
+                )
+            )
+        elif args.apply or args.scheduled:
+            data = run_maintenance(
+                scheduled=args.scheduled, max_delete=args.max_delete
+            )
+        else:
+            data = maintenance_plan(max_delete=args.max_delete)
+        return envelope(command, data)
     if args.area == "handoff":
         return envelope(
             command,
@@ -817,7 +857,11 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
     if args.area == "git":
         return envelope(command, git_review(root), name)
     if args.area == "storage":
-        selected = args.snapshot if args.snapshot is not None else index(name, root)["snapshot"]
+        selected = (
+            args.snapshot
+            if args.snapshot is not None
+            else index(name, root)["snapshot"]
+        )
         return envelope(command, storage(name, selected), name)
     if args.area == "metrics":
         return envelope(command, metrics_report(name, args.limit), name)
